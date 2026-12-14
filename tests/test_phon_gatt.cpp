@@ -347,7 +347,24 @@ PHON_TEST(phon_beacon_capabilities_and_cache) {
     PHON_CHECK(caps.value->has_feature(PhonFeatureFlags::HumNotchTracker));
     PHON_CHECK(caps.value->has_feature(PhonFeatureFlags::SpeakToChat));
     PHON_CHECK(caps.value->has_feature(PhonFeatureFlags::TransparencyProfiles));
+    PHON_CHECK(caps.value->has_feature(PhonFeatureFlags::DeviceRename));
+    PHON_CHECK(caps.value->to_device_capabilities().supports_bluetooth_rename);
     PHON_CHECK(caps.value->supports_codec(PhonCodecMask::Ldac | PhonCodecMask::Aac));
+
+    // Device rename via PHON_OP_DEVICE_NAME (0x06)
+    auto init_name = client.get_device_name();
+    PHON_REQUIRE(init_name.ok());
+    PHON_CHECK(!init_name.value->empty());
+    PHON_CHECK(!client.set_device_name("   ").ok());
+    PHON_CHECK(!client.set_device_name(std::string(29, 'A')).ok());
+    auto renamed = client.set_device_name("  Studio Phon S40  ");
+    PHON_REQUIRE(renamed.ok());
+    PHON_CHECK(*renamed.value == "Studio Phon S40");
+    auto readback = client.get_device_name();
+    PHON_REQUIRE(readback.ok());
+    PHON_CHECK(*readback.value == "Studio Phon S40");
+    PHON_CHECK(client.snapshot().has_device_name);
+    PHON_CHECK(client.snapshot().device_name == "Studio Phon S40");
 
     // Cached lookup survives even if firmware would reject refresh
     sim->set_simulate_phon_capabilities_unknown_op(true);

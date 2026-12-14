@@ -734,6 +734,33 @@ void phon_gatt_clear_cached_capabilities(phon_gatt_client_t* client) {
     if (client) { client->impl.clear_cached_capabilities(); }
 }
 
+int32_t phon_gatt_get_device_name(phon_gatt_client_t* client,
+                                  char* out_name, size_t out_cap,
+                                  uint32_t timeout_ms, uint8_t* device_status) {
+    if (device_status) { *device_status = 0; }
+    if (!client || !out_name || out_cap == 0) { return PHON_ERR_INVALID_ARG; }
+    auto result = client->impl.get_device_name(timeout_ms);
+    if (device_status) { *device_status = result.error.device_status; }
+    if (!result.ok()) { return static_cast<int32_t>(result.error.code); }
+    copy_cstr(out_name, out_cap, *result.value);
+    return PHON_OK;
+}
+
+int32_t phon_gatt_set_device_name(phon_gatt_client_t* client,
+                                  const char* utf8_name,
+                                  char* out_name, size_t out_cap,
+                                  uint32_t timeout_ms, uint8_t* device_status) {
+    if (device_status) { *device_status = 0; }
+    if (!client || !utf8_name) { return PHON_ERR_INVALID_ARG; }
+    auto result = client->impl.set_device_name(utf8_name, timeout_ms);
+    if (device_status) { *device_status = result.error.device_status; }
+    if (!result.ok()) { return static_cast<int32_t>(result.error.code); }
+    if (out_name && out_cap > 0) {
+        copy_cstr(out_name, out_cap, *result.value);
+    }
+    return PHON_OK;
+}
+
 void phon_gatt_set_cached_read_callback(phon_gatt_client_t* client,
                                            phon_cached_read_fn cb,
                                            void* user_data,
@@ -1577,6 +1604,10 @@ void fill_c_phon_snapshot(const phon::PhonSessionSnapshot& src,
         dst->cue_config.enabled = src.cue_config.enabled;
         dst->cue_config.volume_percent = src.cue_config.volume_percent;
         dst->cue_config.enabled_mask = src.cue_config.enabled_mask;
+    }
+    dst->has_device_name = src.has_device_name;
+    if (src.has_device_name) {
+        copy_cstr(dst->device_name, sizeof(dst->device_name), src.device_name);
     }
     dst->state_revision = src.state_revision;
     dst->pending_mutations = src.pending_mutations;

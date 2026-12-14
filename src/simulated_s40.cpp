@@ -1169,7 +1169,8 @@ struct SimulatedS40Transport::Impl {
                     PhonFeatureFlags::TouchPalmAndDualLed |
                     PhonFeatureFlags::Multipoint |
                     PhonFeatureFlags::FastSwiftPair |
-                    PhonFeatureFlags::FindMyBeacons
+                    PhonFeatureFlags::FindMyBeacons |
+                    PhonFeatureFlags::DeviceRename
                 };
                 caps.supported_codecs_mask |= PhonCodecMask::Lc3Cis | PhonCodecMask::Lc3Bis;
                 wr_le16(rsp, caps.model_id);
@@ -1180,6 +1181,32 @@ struct SimulatedS40Transport::Impl {
                 rsp.push_back(caps.supported_codecs_mask);
                 rsp.push_back(caps.reserved);
                 wr_le64(rsp, caps.feature_flags.raw);
+                break;
+            }
+            case 0x06: { // PHON_OP_DEVICE_NAME (0B=GET, 1..28B=SET)
+                if (p.empty()) {
+                    const std::string cur = hw.bluetooth_name.empty()
+                        ? std::string(PHON_BLE_NAME_CLASSIC)
+                        : hw.bluetooth_name.substr(0, std::min<size_t>(hw.bluetooth_name.size(), PHON_DEVICE_NAME_MAX_BYTES));
+                    rsp.insert(rsp.end(), cur.begin(), cur.end());
+                    break;
+                }
+                if (p.size() > PHON_DEVICE_NAME_MAX_BYTES) {
+                    rsp[0] = 0x06;
+                    break;
+                }
+                bool has_non_space = false;
+                bool valid = true;
+                for (uint8_t ch : p) {
+                    if (ch < 0x20u || ch == 0x7Fu) { valid = false; break; }
+                    if (ch != 0x20u) { has_non_space = true; }
+                }
+                if (!valid || !has_non_space) {
+                    rsp[0] = 0x06;
+                    break;
+                }
+                hw.bluetooth_name.assign(reinterpret_cast<const char*>(p.data()), p.size());
+                rsp.insert(rsp.end(), hw.bluetooth_name.begin(), hw.bluetooth_name.end());
                 break;
             }
             case 0x10: { // PEQ_SET_PREAMP

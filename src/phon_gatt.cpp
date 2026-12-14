@@ -36,6 +36,7 @@ constexpr uint8_t kOpSetAncMode = PHON_OP_SET_ANC_MODE;
 constexpr uint8_t kOpSetAudioMode = PHON_OP_SET_AUDIO_MODE;
 constexpr uint8_t kOpAuracastControl = PHON_OP_AURACAST_CONTROL;
 constexpr uint8_t kOpGetCapabilities = PHON_OP_GET_CAPABILITIES;
+constexpr uint8_t kOpDeviceName = PHON_OP_DEVICE_NAME;
 constexpr uint8_t kOpPeqSetPreamp = PHON_OP_PEQ_SET_PREAMP;
 constexpr uint8_t kOpPeqSetBandsBatch = PHON_OP_PEQ_SET_BANDS_BATCH;
 constexpr uint8_t kOpPeqCommit = PHON_OP_PEQ_COMMIT;
@@ -597,7 +598,7 @@ DeviceCapabilities PhonCapabilities::to_device_capabilities() const noexcept {
     out.supports_spatial_audio = false;
     out.supports_game_mode = false;
     out.supports_multipoint = false;
-    out.supports_bluetooth_rename = false;
+    out.supports_bluetooth_rename = has_feature(PhonFeatureFlags::DeviceRename);
     out.supports_find_device = false;
     out.supports_factory_reset = false;
     out.supports_touch_gestures = false;
@@ -990,6 +991,8 @@ struct PhonGattClient::State {
     PhonPairingProtoConfig confirmed_pairing_proto{};
     bool has_confirmed_find_my = false;
     PhonFindMyState confirmed_find_my{};
+    bool has_confirmed_device_name = false;
+    std::string confirmed_device_name;
 
     // Latest-Wins Conflated PEQ Transmitter (max 1 in-flight, 1 merged pending slot)
     bool peq_conflated_pending = false;
@@ -1155,6 +1158,8 @@ struct PhonGattClient::State {
         snap.pairing_proto_config = confirmed_pairing_proto;
         snap.has_find_my_state = has_confirmed_find_my;
         snap.find_my_state = confirmed_find_my;
+        snap.has_device_name = has_confirmed_device_name;
+        snap.device_name = confirmed_device_name;
 
         for (const auto& m : active_mutations) {
             if (m.superseded) {
@@ -1937,6 +1942,12 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
             return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
         }
     }
+    if (caps.has_feature(PhonFeatureFlags::DeviceRename)) {
+        auto r = get_device_name(tmo);
+        if (!r.ok() && disconnected_err(r.error)) {
+            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        }
+    }
 
     PhonSnapshotCallback cb;
     PhonSessionSnapshot snap;
@@ -2320,6 +2331,77 @@ std::optional<PhonCapabilities> PhonGattClient::cached_capabilities(std::string_
 void PhonGattClient::clear_cached_capabilities() {
     std::lock_guard lock(state_->mutex);
     state_->capabilities_cache.clear();
+}
+
+Result<std::string> PhonGattClient::get_device_name(uint32_t timeout_ms) {
+    auto response = command(kOpDeviceName, {}, timeout_ms);
+    if (!response.ok()) {
+        return Result<std::string>::failure(
+            response.error.code, response.error.message, response.error.device_status);
+    }
+    const auto& bytes = *response.value;
+    if (bytes.empty() || bytes.size() > PHON_DEVICE_NAME_MAX_BYTES) {
+        return Result<std::string>::failure(ErrorCode::ProtocolError, "Invalid Phon device name payload");
+    }
+    std::string name(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    {
+        std::lock_guard lock(state_->mutex);
+        state_->confirmed_device_name = name;
+        state_->has_confirmed_device_name = true;
+    }
+    return Result<std::string>::success(std::move(name));
+}
+
+Result<std::string> PhonGattClient::set_device_name(std::string_view utf8_name, uint32_t timeout_ms) {
+    size_t start = 0;
+    while (start < utf8_name.size() &&
+           (utf8_name[start] == ' ' || utf8_name[start] == '\t' ||
+            utf8_name[start] == '\r' || utf8_name[start] == '\n')) {
+        ++start;
+    }
+    size_t end = utf8_name.size();
+    while (end > start &&
+           (utf8_name[end - 1] == ' ' || utf8_name[end - 1] == '\t' ||
+            utf8_name[end - 1] == '\r' || utf8_name[end - 1] == '\n')) {
+        --end;
+    }
+    const std::string_view trimmed = utf8_name.substr(start, end - start);
+    if (trimmed.empty() || trimmed.size() > PHON_DEVICE_NAME_MAX_BYTES) {
+        return Result<std::string>::failure(
+            ErrorCode::InvalidArgument, "Device name must be 1..28 UTF-8 bytes");
+    }
+    std::vector<uint8_t> payload(trimmed.size());
+    for (size_t i = 0; i < trimmed.size(); ++i) {
+        const auto ch = static_cast<uint8_t>(trimmed[i]);
+        if (ch < 0x20u || ch == 0x7Fu) {
+            return Result<std::string>::failure(
+                ErrorCode::InvalidArgument, "Device name cannot contain control characters");
+        }
+        payload[i] = ch;
+    }
+    auto response = command(kOpDeviceName, payload, timeout_ms);
+    if (!response.ok()) {
+        return Result<std::string>::failure(
+            response.error.code, response.error.message, response.error.device_status);
+    }
+    const auto& bytes = *response.value;
+    std::string confirmed = (!bytes.empty() && bytes.size() <= PHON_DEVICE_NAME_MAX_BYTES)
+        ? std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size())
+        : std::string(trimmed);
+    PhonSnapshotCallback cb;
+    PhonSessionSnapshot snap;
+    {
+        std::lock_guard lock(state_->mutex);
+        state_->confirmed_device_name = confirmed;
+        state_->has_confirmed_device_name = true;
+        ++state_->state_revision;
+        if (state_->snapshot_cb) {
+            cb = state_->snapshot_cb;
+            snap = state_->build_snapshot_locked();
+        }
+    }
+    if (cb) { cb(snap); }
+    return Result<std::string>::success(std::move(confirmed));
 }
 
 Result<void> PhonGattClient::set_anc(PhonAncMode mode, PhonAncDepth depth, bool wind, uint32_t timeout_ms) {

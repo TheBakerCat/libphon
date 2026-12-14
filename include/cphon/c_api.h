@@ -666,6 +666,13 @@ int32_t phon_gatt_get_capabilities(phon_gatt_client_t* client, uint16_t fallback
 bool phon_gatt_get_cached_capabilities(const phon_gatt_client_t* client, const char* address,
                                           phon_capabilities_t* out);
 void phon_gatt_clear_cached_capabilities(phon_gatt_client_t* client);
+int32_t phon_gatt_get_device_name(phon_gatt_client_t* client,
+                                  char* out_name, size_t out_cap,
+                                  uint32_t timeout_ms, uint8_t* device_status);
+int32_t phon_gatt_set_device_name(phon_gatt_client_t* client,
+                                  const char* utf8_name,
+                                  char* out_name, size_t out_cap,
+                                  uint32_t timeout_ms, uint8_t* device_status);
 void phon_gatt_set_cached_read_callback(phon_gatt_client_t* client,
                                            phon_cached_read_fn cb,
                                            void* user_data,
@@ -859,6 +866,8 @@ typedef struct phon_session_snapshot {
     phon_smart_anc_telemetry_t smart_anc_telemetry;
     bool has_cue_config;
     phon_cue_config_t cue_config;
+    bool has_device_name;
+    char device_name[64];
     uint64_t state_revision;
     uint32_t pending_mutations;
     bool last_mutation_rolled_back;

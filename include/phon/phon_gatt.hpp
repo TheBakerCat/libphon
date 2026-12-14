@@ -117,6 +117,7 @@ struct PhonFeatureFlags {
     static constexpr uint64_t Multipoint = PHON_CAP_FEAT_MULTIPOINT;
     static constexpr uint64_t FastSwiftPair = PHON_CAP_FEAT_FAST_SWIFT_PAIR;
     static constexpr uint64_t FindMyBeacons = PHON_CAP_FEAT_FIND_MY_BEACONS;
+    static constexpr uint64_t DeviceRename = PHON_CAP_FEAT_DEVICE_RENAME;
 
     constexpr PhonFeatureFlags() noexcept = default;
     constexpr PhonFeatureFlags(uint64_t value) noexcept : raw(value) {}
@@ -664,6 +665,8 @@ struct PhonSessionSnapshot {
     PhonPairingProtoConfig pairing_proto_config{};
     bool has_find_my_state = false;
     PhonFindMyState find_my_state{};
+    bool has_device_name = false;
+    std::string device_name;
     uint64_t state_revision = 0;
     uint32_t pending_mutations = 0;
     bool last_mutation_rolled_back = false;
@@ -760,6 +763,9 @@ public:
         bool force_refresh = false);
     [[nodiscard]] std::optional<PhonCapabilities> cached_capabilities(std::string_view device_address = {}) const;
     void clear_cached_capabilities();
+
+    [[nodiscard]] Result<std::string> get_device_name(uint32_t timeout_ms = 3000);
+    [[nodiscard]] Result<std::string> set_device_name(std::string_view utf8_name, uint32_t timeout_ms = 3000);
 
     [[nodiscard]] Result<void> set_anc(PhonAncMode mode, PhonAncDepth depth, bool wind,
                                        uint32_t timeout_ms = 3000);
