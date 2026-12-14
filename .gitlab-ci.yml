@@ -1,0 +1,114 @@
+.buildkit-rootless-template:
+  stage: package
+  image:
+    name: docker.io/moby/buildkit:rootless
+    entrypoint: [""]
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+    BUILDKIT_PROGRESS: plain
+    XDG_RUNTIME_DIR: /tmp/buildkit
+    KUBERNETES_POD_ANNOTATIONS_1: "container.apparmor.security.beta.kubernetes.io/build=unconfined"
+  before_script:
+    - mkdir -p ~/.docker "$XDG_RUNTIME_DIR"
+    - |
+      cat > ~/.docker/config.json <<EOF
+      {
+        "auths": {
+          "${CI_REGISTRY}": {
+            "username": "${CI_REGISTRY_USER}",
+            "password": "${CI_REGISTRY_PASSWORD}"
+          }
+        }
+      }
+      EOF
+    - buildctl-daemonless.sh --help >/dev/null
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+
+stages:
+  - test
+  - package
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: "$CI_COMMIT_TAG"
+    - if: "$CI_COMMIT_BRANCH"
+
+test:
+  stage: test
+  image: docker.io/gcc:14
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends cmake
+  script:
+    - cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPHON_BUILD_TESTS=ON
+    - cmake --build build --parallel
+    - ctest --test-dir build --output-on-failure
+    - cmake --install build --prefix build/install
+
+verify-image:
+  extends: .buildkit-rootless-template
+  script:
+    - CACHE_IMAGE="$CI_REGISTRY_IMAGE:buildcache"
+    - |
+      echo "Verifying OCI image build without push"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt platform=linux/amd64 \
+        --import-cache type=registry,ref=$CACHE_IMAGE \
+        --export-cache type=registry,ref=$CACHE_IMAGE,mode=max \
+        --output type=oci,dest=/tmp/image.tar
+  rules:
+    - if: "$CI_COMMIT_TAG"
+      when: never
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: "$CI_COMMIT_BRANCH"
+
+publish-main-image:
+  extends: .buildkit-rootless-template
+  script:
+    - IMAGE_NAME="$CI_REGISTRY_IMAGE"
+    - CACHE_IMAGE="$CI_REGISTRY_IMAGE:buildcache"
+    - |
+      OUTPUT_ARGS="type=image,name=$IMAGE_NAME:$CI_COMMIT_SHORT_SHA,name=$IMAGE_NAME:$CI_COMMIT_REF_SLUG,push=true"
+
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        OUTPUT_ARGS="$OUTPUT_ARGS,name=$IMAGE_NAME:latest"
+      fi
+
+      echo "Building and publishing default branch image: $OUTPUT_ARGS"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt platform=linux/amd64 \
+        --import-cache type=registry,ref=$CACHE_IMAGE \
+        --export-cache type=registry,ref=$CACHE_IMAGE,mode=max \
+        --output "$OUTPUT_ARGS"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+
+publish-release-image:
+  extends: .buildkit-rootless-template
+  script:
+    - IMAGE_NAME="$CI_REGISTRY_IMAGE"
+    - CACHE_IMAGE="$CI_REGISTRY_IMAGE:buildcache"
+    - |
+      OUTPUT_ARGS="type=image,name=$IMAGE_NAME:$CI_COMMIT_SHORT_SHA,name=$IMAGE_NAME:$CI_COMMIT_TAG,push=true"
+
+      echo "Building and publishing release image: $OUTPUT_ARGS"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt platform=linux/amd64 \
+        --import-cache type=registry,ref=$CACHE_IMAGE \
+        --export-cache type=registry,ref=$CACHE_IMAGE,mode=max \
+        --output "$OUTPUT_ARGS"
+  rules:
+    - if: "$CI_COMMIT_TAG"
