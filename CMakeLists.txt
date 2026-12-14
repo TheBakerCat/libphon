@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(libphon
-    VERSION 0.1.0
+    VERSION 0.1.1
     DESCRIPTION "Phon & OpenHaylou cross-platform audio device SDK (GATT, PEQ Studio, Smart ANC, Dual-Bank OTA, RCSP, UFW)"
     LANGUAGES C CXX
 )
