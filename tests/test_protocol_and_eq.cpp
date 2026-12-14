@@ -143,3 +143,130 @@ PHON_TEST(s40_10band_custom_eq_and_sound_market_codec) {
     PHON_CHECK(n_sm6 == 219u);
     PHON_CHECK(sm6_dec.value->payload[2] == 0x01u);
 }
+
+PHON_TEST(stock_touch_gesture_0x0002_and_sleep_mode_0x000f) {
+    // 1. Exact V1.5.8 TouchGestureAction wire values
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::None) == 0xFFu);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::VoiceAssistant) == 0x00u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::PlayPause) == 0x01u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::PreviousTrack) == 0x02u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::NextTrack) == 0x03u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::VolumeUp) == 0x04u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::VolumeDown) == 0x05u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::CycleAncMode) == 0x06u);
+    PHON_CHECK(static_cast<uint8_t>(TouchGestureAction::ToggleGameMode) == 0x07u);
+
+    // 2. 0xF2 / 0x0002 exact 3-byte tuple [length=5, 0x00, 0x02, trigger, left_action, right_action]
+    const auto set_gest = commands::build_set_touch_gesture(
+        0x11,
+        TouchGestureTrigger::DoubleTap,
+        TouchGestureAction::PreviousTrack,
+        TouchGestureAction::NextTrack);
+    const std::vector<uint8_t> exp_set_gest = {
+        0xAA, 0xBB, 0xCC, 0xC0, 0xF2, 0x00, 0x07, 0x11,
+        0x05, 0x00, 0x02, 0x01, 0x02, 0x03,
+        0xDD, 0xEE, 0xFF
+    };
+    PHON_CHECK(set_gest == exp_set_gest);
+
+    const auto get_gest = commands::build_get_touch_gestures(0x12);
+    const std::vector<uint8_t> exp_get_gest = {
+        0xAA, 0xBB, 0xCC, 0xC0, 0xF3, 0x00, 0x03, 0x12, 0x00, 0x02, 0xDD, 0xEE, 0xFF
+    };
+    PHON_CHECK(get_gest == exp_get_gest);
+
+    // 3. 0xF2 / 0x000F & 0xF3 / 0x000F Sleep Mode exact wire frames
+    const auto set_sleep_on = commands::build_set_touch_sleep_mode(0x13, true);
+    const std::vector<uint8_t> exp_set_sleep = {
+        0xAA, 0xBB, 0xCC, 0xC0, 0xF2, 0x00, 0x05, 0x13,
+        0x03, 0x00, 0x0F, 0x01,
+        0xDD, 0xEE, 0xFF
+    };
+    PHON_CHECK(set_sleep_on == exp_set_sleep);
+
+    const auto get_sleep = commands::build_get_touch_sleep_mode(0x14);
+    const std::vector<uint8_t> exp_get_sleep = {
+        0xAA, 0xBB, 0xCC, 0xC0, 0xF3, 0x00, 0x03, 0x14, 0x00, 0x0F, 0xDD, 0xEE, 0xFF
+    };
+    PHON_CHECK(get_sleep == exp_get_sleep);
+
+    // 4. Parse 0xF3 / 0x0002 multi-tuple response & 0xF3 / 0x000F sleep mode response
+    DeviceState st{};
+    const std::vector<uint8_t> f3_gest_data = {
+        0x08, 0x00, 0x02,
+        0x00, 0xFF, 0x01, // SingleTap: Left=None(0xFF), Right=PlayPause(0x01)
+        0x03, 0x06, 0x07  // LongPress: Left=AncCycle(0x06), Right=GameMode(0x07)
+    };
+    auto gest_resp = decode_frame(encode_response_frame(wire::ReadDeviceConfig, 0x00, 0x12, f3_gest_data));
+    PHON_REQUIRE(gest_resp.ok());
+    auto gest_applied = apply_inbound_frame_to_state(*gest_resp.value, st);
+    PHON_REQUIRE(gest_applied.ok() && *gest_applied.value);
+    PHON_REQUIRE(st.gestures.size() == 4u);
+    PHON_CHECK(!st.gestures[0].right_side && st.gestures[0].trigger == TouchGestureTrigger::SingleTap &&
+               st.gestures[0].action == TouchGestureAction::None);
+    PHON_CHECK(st.gestures[1].right_side && st.gestures[1].trigger == TouchGestureTrigger::SingleTap &&
+               st.gestures[1].action == TouchGestureAction::PlayPause);
+    PHON_CHECK(!st.gestures[2].right_side && st.gestures[2].trigger == TouchGestureTrigger::LongPress &&
+               st.gestures[2].action == TouchGestureAction::CycleAncMode);
+    PHON_CHECK(st.gestures[3].right_side && st.gestures[3].trigger == TouchGestureTrigger::LongPress &&
+               st.gestures[3].action == TouchGestureAction::ToggleGameMode);
+
+    const std::vector<uint8_t> f3_sleep_on = {0x03, 0x00, 0x0F, 0x01};
+    auto sleep_resp = decode_frame(encode_response_frame(wire::ReadDeviceConfig, 0x00, 0x14, f3_sleep_on));
+    PHON_REQUIRE(sleep_resp.ok());
+    auto sleep_applied = apply_inbound_frame_to_state(*sleep_resp.value, st);
+    PHON_REQUIRE(sleep_applied.ok() && *sleep_applied.value);
+    PHON_CHECK(st.touch_sleep_mode_enabled);
+
+    // Unsupported 0xFF sentinel must NOT toggle touch_sleep_mode_enabled
+    st.touch_sleep_mode_enabled = false;
+    const std::vector<uint8_t> f3_sleep_unavail = {0x03, 0x00, 0x0F, 0xFF};
+    auto unavail_resp = decode_frame(encode_response_frame(wire::ReadDeviceConfig, 0x00, 0x15, f3_sleep_unavail));
+    PHON_REQUIRE(unavail_resp.ok());
+    auto unavail_applied = apply_inbound_frame_to_state(*unavail_resp.value, st);
+    PHON_REQUIRE(unavail_applied.ok() && !*unavail_applied.value);
+    PHON_CHECK(!st.touch_sleep_mode_enabled);
+
+    // 5. Capability matrix checks (S35/S40/S30/HD01 vs TWS/OpenEar)
+    const auto* s35 = DeviceRegistry::find_by_model(ModelId::S35);
+    PHON_REQUIRE(s35 != nullptr);
+    PHON_CHECK(!s35->capabilities.supports_touch_gestures);
+    PHON_CHECK(!s35->capabilities.supports_touch_sleep_mode);
+
+    const auto* s40 = DeviceRegistry::find_by_model(ModelId::S40);
+    PHON_REQUIRE(s40 != nullptr);
+    PHON_CHECK(!s40->capabilities.supports_touch_gestures);
+    PHON_CHECK(!s40->capabilities.supports_touch_sleep_mode);
+
+    const auto* x1 = DeviceRegistry::find_by_model(ModelId::X1_2023);
+    PHON_REQUIRE(x1 != nullptr);
+    PHON_CHECK(x1->capabilities.supports_touch_gestures);
+    PHON_CHECK(x1->capabilities.supports_touch_sleep_mode);
+
+    const auto* t021 = DeviceRegistry::find_by_model(ModelId::FlowbudsN55);
+    PHON_REQUIRE(t021 != nullptr);
+    PHON_CHECK(t021->capabilities.supports_touch_gestures);
+    PHON_CHECK(!t021->capabilities.supports_touch_sleep_mode);
+
+    // 6. Simulated TWS client round-trip: opposite-ear preservation + sleep mode sync
+    OpenHaylouClient tws_client;
+    PHON_REQUIRE(tws_client.connect_simulated_model(ModelId::X1_2023, true).ok());
+    PHON_CHECK(tws_client.set_touch_gesture(false, TouchGestureTrigger::DoubleTap, TouchGestureAction::PreviousTrack).ok());
+    PHON_CHECK(tws_client.set_touch_sleep_mode(true).ok());
+    auto synced = tws_client.sync_full_state();
+    PHON_REQUIRE(synced.ok());
+    PHON_CHECK(synced.value->touch_sleep_mode_enabled);
+    bool saw_left_prev = false;
+    bool saw_right_next = false;
+    for (const auto& g : synced.value->gestures) {
+        if (g.trigger == TouchGestureTrigger::DoubleTap && !g.right_side &&
+            g.action == TouchGestureAction::PreviousTrack) {
+            saw_left_prev = true;
+        }
+        if (g.trigger == TouchGestureTrigger::DoubleTap && g.right_side &&
+            g.action == TouchGestureAction::NextTrack) {
+            saw_right_next = true;
+        }
+    }
+    PHON_CHECK(saw_left_prev && saw_right_next);
+}

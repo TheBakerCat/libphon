@@ -230,15 +230,15 @@ enum class TouchGestureTrigger : uint8_t {
 };
 
 enum class TouchGestureAction : uint8_t {
-    None = 0x00,
+    VoiceAssistant = 0x00,
     PlayPause = 0x01,
-    NextTrack = 0x02,
-    PreviousTrack = 0x03,
+    PreviousTrack = 0x02,
+    NextTrack = 0x03,
     VolumeUp = 0x04,
     VolumeDown = 0x05,
-    VoiceAssistant = 0x06,
-    CycleAncMode = 0x07,
-    ToggleGameMode = 0x08,
+    CycleAncMode = 0x06,
+    ToggleGameMode = 0x07,
+    None = 0xFF,
 };
 
 struct TouchGestureMapping {
@@ -296,6 +296,7 @@ struct DeviceState {
     bool find_my_ringing_right = false;
 
     std::vector<TouchGestureMapping> gestures;
+    bool touch_sleep_mode_enabled = false;
     bool ldac_reboot_pending = false;
 
     uint64_t state_revision = 0;

@@ -118,6 +118,9 @@ struct PhonFeatureFlags {
     static constexpr uint64_t FastSwiftPair = PHON_CAP_FEAT_FAST_SWIFT_PAIR;
     static constexpr uint64_t FindMyBeacons = PHON_CAP_FEAT_FIND_MY_BEACONS;
     static constexpr uint64_t DeviceRename = PHON_CAP_FEAT_DEVICE_RENAME;
+    static constexpr uint64_t BuildInfo = PHON_CAP_FEAT_BUILD_INFO;
+    static constexpr uint64_t BankSwitch = PHON_CAP_FEAT_BANK_SWITCH;
+    static constexpr uint64_t DeviceLogs = PHON_CAP_FEAT_DEVICE_LOGS;
 
     constexpr PhonFeatureFlags() noexcept = default;
     constexpr PhonFeatureFlags(uint64_t value) noexcept : raw(value) {}
@@ -382,6 +385,36 @@ struct PhonCrashDump {
     uint32_t psr = 0;
     std::string last_log;
     std::vector<uint8_t> raw_bytes;
+};
+
+struct PhonBuildInfo {
+    uint8_t major = 0;
+    uint8_t minor = 0;
+    uint8_t patch = 0;
+    bool is_release = false;
+    bool is_dirty = false;
+    uint8_t active_bank = 1;
+    bool bank1_valid = false;
+    bool bank2_valid = false;
+    uint16_t bank1_seq = 0;
+    uint16_t bank2_seq = 0;
+    std::string version_string;
+    std::string model_name;
+};
+
+struct PhonCrashSlotInfo {
+    uint8_t slot_index = 0;
+    uint8_t bank = 0;
+    uint32_t uptime_ms = 0;
+    uint32_t reti = 0;
+    uint32_t rets = 0;
+    uint32_t psr = 0;
+    uint32_t sp = 0;
+    uint16_t crc16 = 0;
+    bool crc_valid = false;
+    std::string reason;
+    std::string log_tail;
+    std::string formatted;
 };
 
 struct PhonEvent {
@@ -667,6 +700,8 @@ struct PhonSessionSnapshot {
     PhonFindMyState find_my_state{};
     bool has_device_name = false;
     std::string device_name;
+    bool has_build_info = false;
+    PhonBuildInfo build_info{};
     uint64_t state_revision = 0;
     uint32_t pending_mutations = 0;
     bool last_mutation_rolled_back = false;
@@ -766,6 +801,7 @@ public:
 
     [[nodiscard]] Result<std::string> get_device_name(uint32_t timeout_ms = 3000);
     [[nodiscard]] Result<std::string> set_device_name(std::string_view utf8_name, uint32_t timeout_ms = 3000);
+    [[nodiscard]] Result<PhonBuildInfo> get_build_info(uint32_t timeout_ms = 3000);
 
     [[nodiscard]] Result<void> set_anc(PhonAncMode mode, PhonAncDepth depth, bool wind,
                                        uint32_t timeout_ms = 3000);
@@ -872,7 +908,10 @@ public:
         uint32_t pending_poll_ms = 250);
     [[nodiscard]] Result<void> ota_rollback(uint32_t timeout_ms = 3000);
     [[nodiscard]] Result<void> reboot_maskrom_dfu(uint32_t timeout_ms = 3000);
+    [[nodiscard]] Result<void> switch_bank(uint8_t target_bank, uint32_t timeout_ms = 3000);
+    [[nodiscard]] Result<std::string> read_device_logs(uint32_t timeout_ms = 3000);
     [[nodiscard]] Result<PhonCrashDump> read_crash_dump(uint32_t timeout_ms = 3000);
+    [[nodiscard]] Result<std::vector<PhonCrashSlotInfo>> read_all_crash_dumps(uint32_t timeout_ms = 3000);
 
     [[nodiscard]] Result<uint32_t> run_ota(
         std::span<const uint8_t> phonota_bytes,

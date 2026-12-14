@@ -37,6 +37,7 @@ constexpr uint8_t kOpSetAudioMode = PHON_OP_SET_AUDIO_MODE;
 constexpr uint8_t kOpAuracastControl = PHON_OP_AURACAST_CONTROL;
 constexpr uint8_t kOpGetCapabilities = PHON_OP_GET_CAPABILITIES;
 constexpr uint8_t kOpDeviceName = PHON_OP_DEVICE_NAME;
+constexpr uint8_t kOpGetBuildInfo = PHON_OP_GET_BUILD_INFO;
 constexpr uint8_t kOpPeqSetPreamp = PHON_OP_PEQ_SET_PREAMP;
 constexpr uint8_t kOpPeqSetBandsBatch = PHON_OP_PEQ_SET_BANDS_BATCH;
 constexpr uint8_t kOpPeqCommit = PHON_OP_PEQ_COMMIT;
@@ -58,6 +59,8 @@ constexpr uint8_t kOpOtaFinalize = PHON_OP_OTA_FINALIZE;
 constexpr uint8_t kOpOtaRollback = PHON_OP_OTA_ROLLBACK;
 constexpr uint8_t kOpRebootMaskromDfu = PHON_OP_REBOOT_MASKROM_DFU;
 constexpr uint8_t kOpReadCrashDump = PHON_OP_READ_CRASH_DUMP;
+constexpr uint8_t kOpSwitchBank = PHON_OP_SWITCH_BANK;
+constexpr uint8_t kOpReadDeviceLogs = PHON_OP_READ_DEVICE_LOGS;
 constexpr uint8_t kOpSetCueConfig = PHON_OP_SET_CUE_CONFIG;
 constexpr uint8_t kOpGetCueConfig = PHON_OP_GET_CUE_CONFIG;
 
@@ -993,6 +996,8 @@ struct PhonGattClient::State {
     PhonFindMyState confirmed_find_my{};
     bool has_confirmed_device_name = false;
     std::string confirmed_device_name;
+    bool has_confirmed_build_info = false;
+    PhonBuildInfo confirmed_build_info{};
 
     // Latest-Wins Conflated PEQ Transmitter (max 1 in-flight, 1 merged pending slot)
     bool peq_conflated_pending = false;
@@ -1160,6 +1165,8 @@ struct PhonGattClient::State {
         snap.find_my_state = confirmed_find_my;
         snap.has_device_name = has_confirmed_device_name;
         snap.device_name = confirmed_device_name;
+        snap.has_build_info = has_confirmed_build_info;
+        snap.build_info = confirmed_build_info;
 
         for (const auto& m : active_mutations) {
             if (m.superseded) {
@@ -1948,6 +1955,12 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
             return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
         }
     }
+    {
+        auto r = get_build_info(tmo);
+        if (!r.ok() && disconnected_err(r.error)) {
+            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        }
+    }
 
     PhonSnapshotCallback cb;
     PhonSessionSnapshot snap;
@@ -2155,7 +2168,9 @@ Result<std::vector<uint8_t>> PhonGattClient::command_with_fallback(
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     const bool allow_transient_retry =
-        (timeout_ms >= 1000u) && (opcode < kOpOtaBegin || opcode > kOpRebootMaskromDfu);
+        (timeout_ms >= 1000u) &&
+        (opcode < kOpOtaBegin || opcode > kOpRebootMaskromDfu) &&
+        opcode != kOpSwitchBank;
     const uint32_t retry_wait_ms = allow_transient_retry
         ? std::clamp<uint32_t>(timeout_ms / 2u, 450u, 1300u)
         : timeout_ms;
@@ -2350,6 +2365,59 @@ Result<std::string> PhonGattClient::get_device_name(uint32_t timeout_ms) {
         state_->has_confirmed_device_name = true;
     }
     return Result<std::string>::success(std::move(name));
+}
+
+Result<PhonBuildInfo> PhonGattClient::get_build_info(uint32_t timeout_ms) {
+    auto response = command(kOpGetBuildInfo, {}, timeout_ms);
+    if (!response.ok()) {
+        return Result<PhonBuildInfo>::failure(
+            response.error.code, response.error.message, response.error.device_status);
+    }
+    const auto& p = *response.value;
+    if (p.size() < PHON_BUILD_INFO_FIXED_BYTES + 2u) {
+        return Result<PhonBuildInfo>::failure(ErrorCode::ProtocolError, "Truncated Phon build info payload");
+    }
+
+    PhonBuildInfo info{};
+    info.major = p[0];
+    info.minor = p[1];
+    info.patch = p[2];
+    info.is_release = (p[3] & PHON_BUILD_FLAG_RELEASE) != 0u;
+    info.is_dirty = (p[3] & PHON_BUILD_FLAG_DIRTY) != 0u;
+    info.active_bank = p[4];
+    info.bank1_valid = (p[5] & PHON_BANK_FLAG_BANK1_VALID) != 0u;
+    info.bank2_valid = (p[5] & PHON_BANK_FLAG_BANK2_VALID) != 0u;
+    info.bank1_seq = read16(p, 6u);
+    info.bank2_seq = read16(p, 8u);
+
+    size_t pos = PHON_BUILD_INFO_FIXED_BYTES;
+    const uint8_t ver_len = p[pos++];
+    if (ver_len > PHON_BUILD_STR_MAX_BYTES || pos + static_cast<size_t>(ver_len) + 1u > p.size()) {
+        return Result<PhonBuildInfo>::failure(ErrorCode::ProtocolError, "Invalid Phon build version length");
+    }
+    info.version_string.assign(reinterpret_cast<const char*>(p.data() + pos), ver_len);
+    pos += ver_len;
+
+    const uint8_t model_len = p[pos++];
+    if (model_len > PHON_MODEL_NAME_MAX_BYTES || pos + static_cast<size_t>(model_len) > p.size()) {
+        return Result<PhonBuildInfo>::failure(ErrorCode::ProtocolError, "Invalid Phon build model name length");
+    }
+    info.model_name.assign(reinterpret_cast<const char*>(p.data() + pos), model_len);
+
+    PhonSnapshotCallback cb;
+    PhonSessionSnapshot snap;
+    {
+        std::lock_guard lock(state_->mutex);
+        state_->confirmed_build_info = info;
+        state_->has_confirmed_build_info = true;
+        ++state_->state_revision;
+        if (state_->snapshot_cb) {
+            snap = state_->build_snapshot_locked();
+            cb = state_->snapshot_cb;
+        }
+    }
+    if (cb) { cb(snap); }
+    return Result<PhonBuildInfo>::success(std::move(info));
 }
 
 Result<std::string> PhonGattClient::set_device_name(std::string_view utf8_name, uint32_t timeout_ms) {
@@ -3225,54 +3293,143 @@ Result<void> PhonGattClient::reboot_maskrom_dfu(uint32_t timeout_ms) {
     return Result<void>::success();
 }
 
-Result<PhonCrashDump> PhonGattClient::read_crash_dump(uint32_t timeout_ms) {
-    PhonCrashDump dump{};
+Result<void> PhonGattClient::switch_bank(uint8_t target_bank, uint32_t timeout_ms) {
+    if (!is_connected()) {
+        return Result<void>::failure(ErrorCode::NotConnected, "Phon BLE disconnected");
+    }
+    if (target_bank != 1u && target_bank != 2u) {
+        return Result<void>::failure(ErrorCode::InvalidArgument, "target_bank must be 1 or 2");
+    }
+    std::vector<uint8_t> payload;
+    payload.reserve(5u);
+    payload.push_back(target_bank);
+    append32(payload, PHON_SWITCH_BANK_MAGIC_LE);
+    auto response = command(kOpSwitchBank, payload, timeout_ms);
+    if (!response.ok()) {
+        if (response.error.code == ErrorCode::NotConnected) {
+            return Result<void>::success();
+        }
+        return Result<void>::failure(response.error.code, response.error.message, response.error.device_status);
+    }
+    if (!response.value->empty()) {
+        return Result<void>::failure(ErrorCode::ProtocolError, "Invalid Phon switch_bank response");
+    }
+    return Result<void>::success();
+}
+
+namespace {
+
+Result<std::vector<uint8_t>> read_paginated_blob(
+    PhonGattClient& client,
+    uint8_t opcode,
+    uint16_t page_size,
+    int max_pages,
+    uint32_t timeout_ms,
+    const char* label) {
+    std::vector<uint8_t> out;
     uint16_t offset = 0;
     uint16_t total_expected = 0;
 
-    for (int iter = 0; iter < 32; ++iter) {
-        std::vector<uint8_t> req;
-        append16(req, offset);
-        append16(req, 128);
-        auto response = command(kOpReadCrashDump, req, timeout_ms);
+    for (int iter = 0; iter < max_pages; ++iter) {
+        std::vector<uint8_t> req(4u);
+        phon_wire_wr_le16(req.data(), offset);
+        phon_wire_wr_le16(req.data() + 2u, page_size);
+        auto response = client.command(opcode, req, timeout_ms);
         if (!response.ok()) {
-            return Result<PhonCrashDump>::failure(
+            return Result<std::vector<uint8_t>>::failure(
                 response.error.code, response.error.message, response.error.device_status);
         }
         const auto& p = *response.value;
         if (p.size() < 4u) {
-            return Result<PhonCrashDump>::failure(ErrorCode::ProtocolError, "Truncated Phon crash dump response");
+            return Result<std::vector<uint8_t>>::failure(
+                ErrorCode::ProtocolError, std::string("Truncated Phon ") + label + " response");
         }
-        const uint16_t total = read16(p, 0);
-        const uint16_t slice = read16(p, 2);
+        const uint16_t total = phon_wire_rd_le16(p.data());
+        const uint16_t slice = phon_wire_rd_le16(p.data() + 2u);
         if (p.size() != 4u + static_cast<size_t>(slice)) {
-            return Result<PhonCrashDump>::failure(ErrorCode::ProtocolError, "Mismatched Phon crash dump slice length");
+            return Result<std::vector<uint8_t>>::failure(
+                ErrorCode::ProtocolError, std::string("Mismatched Phon ") + label + " slice length");
         }
-        if (total == 0) {
-            dump.present = false;
-            dump.total_bytes = 0;
-            return Result<PhonCrashDump>::success(dump);
+        if (total == 0u) {
+            return Result<std::vector<uint8_t>>::success(std::vector<uint8_t>{});
         }
         if (iter == 0) {
             total_expected = total;
-            dump.total_bytes = total;
-            dump.raw_bytes.reserve(total);
+            out.reserve(total);
         }
-        if (slice == 0) {
+        if (slice == 0u) {
             break;
         }
-        dump.raw_bytes.insert(dump.raw_bytes.end(), p.begin() + 4, p.end());
+        out.insert(out.end(), p.begin() + 4, p.end());
         offset = static_cast<uint16_t>(offset + slice);
         if (offset >= total_expected) {
             break;
         }
     }
+    return Result<std::vector<uint8_t>>::success(std::move(out));
+}
 
-    auto decoded = decode_crash_dump(dump.raw_bytes);
+} // namespace
+
+Result<std::string> PhonGattClient::read_device_logs(uint32_t timeout_ms) {
+    auto raw = read_paginated_blob(*this, kOpReadDeviceLogs, 480u, 256, timeout_ms, "device logs");
+    if (!raw.ok()) {
+        return Result<std::string>::failure(raw.error.code, raw.error.message, raw.error.device_status);
+    }
+    std::string text(reinterpret_cast<const char*>(raw.value->data()), raw.value->size());
+    while (!text.empty() && text.back() == '\0') {
+        text.pop_back();
+    }
+    return Result<std::string>::success(std::move(text));
+}
+
+Result<PhonCrashDump> PhonGattClient::read_crash_dump(uint32_t timeout_ms) {
+    auto raw = read_paginated_blob(*this, kOpReadCrashDump, 128u, 32, timeout_ms, "crash dump");
+    if (!raw.ok()) {
+        return Result<PhonCrashDump>::failure(raw.error.code, raw.error.message, raw.error.device_status);
+    }
+    if (raw.value->empty()) {
+        PhonCrashDump dump{};
+        dump.present = false;
+        dump.total_bytes = 0;
+        return Result<PhonCrashDump>::success(dump);
+    }
+    auto decoded = decode_crash_dump(*raw.value);
     if (decoded.total_bytes == 0u) {
-        decoded.total_bytes = dump.total_bytes;
+        decoded.total_bytes = static_cast<uint16_t>(std::min<size_t>(raw.value->size(), 65535u));
     }
     return Result<PhonCrashDump>::success(std::move(decoded));
+}
+
+Result<std::vector<PhonCrashSlotInfo>> PhonGattClient::read_all_crash_dumps(uint32_t timeout_ms) {
+    auto raw = read_paginated_blob(*this, kOpReadCrashDump, 128u, 32, timeout_ms, "crash dump");
+    if (!raw.ok()) {
+        return Result<std::vector<PhonCrashSlotInfo>>::failure(
+            raw.error.code, raw.error.message, raw.error.device_status);
+    }
+    if (raw.value->empty()) {
+        return Result<std::vector<PhonCrashSlotInfo>>::success(std::vector<PhonCrashSlotInfo>{});
+    }
+    const auto slots = decode_crash_slots(*raw.value);
+    std::vector<PhonCrashSlotInfo> out;
+    out.reserve(slots.size());
+    for (const auto& s : slots) {
+        PhonCrashSlotInfo info{};
+        info.slot_index = s.slot_index;
+        info.bank = static_cast<uint8_t>(s.active_bank);
+        info.uptime_ms = s.uptime_ms;
+        info.reti = s.reti;
+        info.rets = s.rets;
+        info.psr = s.psr;
+        info.sp = s.regs[15];
+        info.crc16 = s.stored_crc16;
+        info.crc_valid = s.crc_valid;
+        info.reason = std::string(crash_reason_name(s.reason));
+        info.log_tail = s.last_log;
+        info.formatted = format_crash_slot_report(s, false);
+        out.push_back(std::move(info));
+    }
+    return Result<std::vector<PhonCrashSlotInfo>>::success(std::move(out));
 }
 
 Result<uint32_t> PhonGattClient::run_ota(

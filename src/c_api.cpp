@@ -103,6 +103,7 @@ void fill_c_capabilities(const phon::DeviceCapabilities& src, phon_device_capabi
     dst->supports_find_device = src.supports_find_device;
     dst->supports_factory_reset = src.supports_factory_reset;
     dst->supports_touch_gestures = src.supports_touch_gestures;
+    dst->supports_touch_sleep_mode = src.supports_touch_sleep_mode;
     dst->supports_wear_detection = src.supports_wear_detection;
     dst->supports_auto_off_timer = src.supports_auto_off_timer;
     dst->supports_jieli_ufw_ota = src.supports_jieli_ufw_ota;
@@ -202,6 +203,7 @@ void fill_c_state(const phon::DeviceState& src, phon_openhaylou_state_t* dst) no
         dst->gestures[i].trigger = static_cast<uint8_t>(src.gestures[i].trigger);
         dst->gestures[i].action = static_cast<uint8_t>(src.gestures[i].action);
     }
+    dst->touch_sleep_mode_enabled = src.touch_sleep_mode_enabled;
 
     dst->connection_state = static_cast<uint8_t>(src.connection);
     dst->state_revision = src.state_revision;
@@ -283,6 +285,40 @@ void fill_c_crash_dump(const phon::PhonCrashDump& src, phon_crash_dump_t* dst) n
     if (n > 0u) {
         std::memcpy(dst->raw_bytes, src.raw_bytes.data(), n);
     }
+}
+
+void fill_c_build_info(const phon::PhonBuildInfo& src, phon_build_info_t* dst) noexcept {
+    if (!dst) { return; }
+    std::memset(dst, 0, sizeof(*dst));
+    dst->major = src.major;
+    dst->minor = src.minor;
+    dst->patch = src.patch;
+    dst->is_release = src.is_release;
+    dst->is_dirty = src.is_dirty;
+    dst->active_bank = src.active_bank;
+    dst->bank1_valid = src.bank1_valid;
+    dst->bank2_valid = src.bank2_valid;
+    dst->bank1_seq = src.bank1_seq;
+    dst->bank2_seq = src.bank2_seq;
+    copy_cstr(dst->version_string, sizeof(dst->version_string), src.version_string);
+    copy_cstr(dst->model_name, sizeof(dst->model_name), src.model_name);
+}
+
+void fill_c_crash_slot(const phon::PhonCrashSlotInfo& src, phon_crash_slot_t* dst) noexcept {
+    if (!dst) { return; }
+    std::memset(dst, 0, sizeof(*dst));
+    dst->slot_index = src.slot_index;
+    dst->bank = src.bank;
+    dst->uptime_ms = src.uptime_ms;
+    dst->reti = src.reti;
+    dst->rets = src.rets;
+    dst->psr = src.psr;
+    dst->sp = src.sp;
+    dst->crc16 = src.crc16;
+    dst->crc_valid = src.crc_valid;
+    copy_cstr(dst->reason, sizeof(dst->reason), src.reason);
+    copy_cstr(dst->log_tail, sizeof(dst->log_tail), src.log_tail);
+    copy_cstr(dst->formatted, sizeof(dst->formatted), src.formatted);
 }
 
 void fill_c_phon_capabilities(const phon::PhonCapabilities& src, phon_capabilities_t* dst) noexcept {
@@ -746,6 +782,19 @@ int32_t phon_gatt_get_device_name(phon_gatt_client_t* client,
     return PHON_OK;
 }
 
+int32_t phon_gatt_get_build_info(phon_gatt_client_t* client,
+                                 phon_build_info_t* out,
+                                 uint32_t timeout_ms, uint8_t* device_status) {
+    if (device_status) { *device_status = 0; }
+    if (!client || !out) { return PHON_ERR_INVALID_ARG; }
+    std::memset(out, 0, sizeof(*out));
+    auto res = client->impl.get_build_info(timeout_ms);
+    if (device_status) { *device_status = res.error.device_status; }
+    if (!res.ok()) { return static_cast<int32_t>(res.error.code); }
+    fill_c_build_info(*res.value, out);
+    return PHON_OK;
+}
+
 int32_t phon_gatt_set_device_name(phon_gatt_client_t* client,
                                   const char* utf8_name,
                                   char* out_name, size_t out_cap,
@@ -1148,6 +1197,34 @@ int32_t phon_gatt_reboot_maskrom_dfu(phon_gatt_client_t* client, uint32_t timeou
     return static_cast<int32_t>(res.error.code);
 }
 
+int32_t phon_gatt_switch_bank(phon_gatt_client_t* client, uint8_t target_bank,
+                              uint32_t timeout_ms, uint8_t* device_status) {
+    if (device_status) { *device_status = 0; }
+    if (!client) { return PHON_ERR_INVALID_ARG; }
+    auto res = client->impl.switch_bank(target_bank, timeout_ms);
+    if (device_status) { *device_status = res.error.device_status; }
+    return static_cast<int32_t>(res.error.code);
+}
+
+int32_t phon_gatt_read_device_logs(phon_gatt_client_t* client,
+                                   char* out_buf, size_t out_cap, size_t* out_len,
+                                   uint32_t timeout_ms, uint8_t* device_status) {
+    if (device_status) { *device_status = 0; }
+    if (out_len) { *out_len = 0; }
+    if (out_buf && out_cap > 0) { out_buf[0] = '\0'; }
+    if (!client || (!out_buf && !out_len) || (!out_buf && out_cap > 0)) {
+        return PHON_ERR_INVALID_ARG;
+    }
+    auto res = client->impl.read_device_logs(timeout_ms);
+    if (device_status) { *device_status = res.error.device_status; }
+    if (!res.ok()) { return static_cast<int32_t>(res.error.code); }
+    if (out_len) { *out_len = res.value->size(); }
+    if (out_buf && out_cap > 0) {
+        copy_cstr(out_buf, out_cap, *res.value);
+    }
+    return PHON_OK;
+}
+
 int32_t phon_gatt_read_crash_dump(phon_gatt_client_t* client, phon_crash_dump_t* out,
                                      uint32_t timeout_ms, uint8_t* device_status) {
     if (device_status) { *device_status = 0; }
@@ -1157,6 +1234,28 @@ int32_t phon_gatt_read_crash_dump(phon_gatt_client_t* client, phon_crash_dump_t*
     if (device_status) { *device_status = res.error.device_status; }
     if (!res.ok()) { return static_cast<int32_t>(res.error.code); }
     fill_c_crash_dump(*res.value, out);
+    return PHON_OK;
+}
+
+int32_t phon_gatt_read_all_crash_dumps(phon_gatt_client_t* client,
+                                      phon_crash_slot_t* out_slots,
+                                      size_t max_slots, size_t* out_count,
+                                      uint32_t timeout_ms, uint8_t* device_status) {
+    if (device_status) { *device_status = 0; }
+    if (out_count) { *out_count = 0; }
+    if (!client || (!out_slots && max_slots > 0)) { return PHON_ERR_INVALID_ARG; }
+    auto res = client->impl.read_all_crash_dumps(timeout_ms);
+    if (device_status) { *device_status = res.error.device_status; }
+    if (!res.ok()) { return static_cast<int32_t>(res.error.code); }
+    if (out_slots) {
+        const size_t n = std::min(max_slots, res.value->size());
+        for (size_t i = 0; i < n; ++i) {
+            fill_c_crash_slot((*res.value)[i], &out_slots[i]);
+        }
+        if (out_count) { *out_count = n; }
+    } else if (out_count) {
+        *out_count = res.value->size();
+    }
     return PHON_OK;
 }
 
@@ -1492,6 +1591,11 @@ int32_t phon_openhaylou_client_set_touch_gesture(phon_openhaylou_client_t* clien
     return client->record(client->impl.set_touch_gesture(m).error);
 }
 
+int32_t phon_openhaylou_client_set_touch_sleep_mode(phon_openhaylou_client_t* client, bool enabled) {
+    if (!client) return PHON_ERR_INVALID_ARG;
+    return client->record(client->impl.set_touch_sleep_mode(enabled).error);
+}
+
 int32_t phon_ufw_verify_bytes(const uint8_t* data, size_t len, phon_ufw_report_t* out_report) {
     if (!data || len == 0 || !out_report) {
         return PHON_ERR_INVALID_ARG;
@@ -1608,6 +1712,10 @@ void fill_c_phon_snapshot(const phon::PhonSessionSnapshot& src,
     dst->has_device_name = src.has_device_name;
     if (src.has_device_name) {
         copy_cstr(dst->device_name, sizeof(dst->device_name), src.device_name);
+    }
+    dst->has_build_info = src.has_build_info;
+    if (src.has_build_info) {
+        fill_c_build_info(src.build_info, &dst->build_info);
     }
     dst->state_revision = src.state_revision;
     dst->pending_mutations = src.pending_mutations;

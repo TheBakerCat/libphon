@@ -184,15 +184,15 @@ typedef enum phon_gesture_trigger {
 } phon_gesture_trigger_t;
 
 typedef enum phon_gesture_action {
-    PHON_ACTION_NONE = 0x00,
+    PHON_ACTION_VOICE_ASSISTANT = 0x00,
     PHON_ACTION_PLAY_PAUSE = 0x01,
-    PHON_ACTION_NEXT_TRACK = 0x02,
-    PHON_ACTION_PREV_TRACK = 0x03,
+    PHON_ACTION_PREV_TRACK = 0x02,
+    PHON_ACTION_NEXT_TRACK = 0x03,
     PHON_ACTION_VOL_UP = 0x04,
     PHON_ACTION_VOL_DOWN = 0x05,
-    PHON_ACTION_VOICE_ASSISTANT = 0x06,
-    PHON_ACTION_CYCLE_ANC = 0x07,
-    PHON_ACTION_TOGGLE_GAME_MODE = 0x08
+    PHON_ACTION_CYCLE_ANC = 0x06,
+    PHON_ACTION_TOGGLE_GAME_MODE = 0x07,
+    PHON_ACTION_NONE = 0xFF
 } phon_gesture_action_t;
 
 typedef enum phon_rcsp_ota_phase {
@@ -235,6 +235,7 @@ typedef struct phon_device_capabilities {
     bool supports_find_device;
     bool supports_factory_reset;
     bool supports_touch_gestures;
+    bool supports_touch_sleep_mode;
     bool supports_wear_detection;
     bool supports_auto_off_timer;
     bool supports_jieli_ufw_ota;
@@ -487,6 +488,36 @@ typedef struct phon_crash_dump {
     uint8_t raw_bytes[128];
 } phon_crash_dump_t;
 
+typedef struct phon_build_info {
+    uint8_t major;
+    uint8_t minor;
+    uint8_t patch;
+    bool is_release;
+    bool is_dirty;
+    uint8_t active_bank;
+    bool bank1_valid;
+    bool bank2_valid;
+    uint16_t bank1_seq;
+    uint16_t bank2_seq;
+    char version_string[33];
+    char model_name[33];
+} phon_build_info_t;
+
+typedef struct phon_crash_slot {
+    uint8_t slot_index;
+    uint8_t bank;
+    uint32_t uptime_ms;
+    uint32_t reti;
+    uint32_t rets;
+    uint32_t psr;
+    uint32_t sp;
+    uint16_t crc16;
+    bool crc_valid;
+    char reason[32];
+    char log_tail[40];
+    char formatted[768];
+} phon_crash_slot_t;
+
 typedef struct phon_openhaylou_state {
     bool connected;
     uint16_t pid;
@@ -529,6 +560,7 @@ typedef struct phon_openhaylou_state {
 
     uint8_t gesture_count;
     phon_gesture_mapping_t gestures[8];
+    bool touch_sleep_mode_enabled;
 
     uint8_t connection_state;
     uint64_t state_revision;
@@ -673,6 +705,9 @@ int32_t phon_gatt_set_device_name(phon_gatt_client_t* client,
                                   const char* utf8_name,
                                   char* out_name, size_t out_cap,
                                   uint32_t timeout_ms, uint8_t* device_status);
+int32_t phon_gatt_get_build_info(phon_gatt_client_t* client,
+                                 phon_build_info_t* out,
+                                 uint32_t timeout_ms, uint8_t* device_status);
 void phon_gatt_set_cached_read_callback(phon_gatt_client_t* client,
                                            phon_cached_read_fn cb,
                                            void* user_data,
@@ -742,8 +777,17 @@ int32_t phon_gatt_ota_finalize(phon_gatt_client_t* client, uint32_t command_time
                                   uint32_t* out_finalized_bytes, uint8_t* device_status);
 int32_t phon_gatt_ota_rollback(phon_gatt_client_t* client, uint32_t timeout_ms, uint8_t* device_status);
 int32_t phon_gatt_reboot_maskrom_dfu(phon_gatt_client_t* client, uint32_t timeout_ms, uint8_t* device_status);
+int32_t phon_gatt_switch_bank(phon_gatt_client_t* client, uint8_t target_bank,
+                              uint32_t timeout_ms, uint8_t* device_status);
+int32_t phon_gatt_read_device_logs(phon_gatt_client_t* client,
+                                   char* out_buf, size_t out_cap, size_t* out_len,
+                                   uint32_t timeout_ms, uint8_t* device_status);
 int32_t phon_gatt_read_crash_dump(phon_gatt_client_t* client, phon_crash_dump_t* out,
                                      uint32_t timeout_ms, uint8_t* device_status);
+int32_t phon_gatt_read_all_crash_dumps(phon_gatt_client_t* client,
+                                      phon_crash_slot_t* out_slots,
+                                      size_t max_slots, size_t* out_count,
+                                      uint32_t timeout_ms, uint8_t* device_status);
 int32_t phon_gatt_run_ota(phon_gatt_client_t* client, const uint8_t* phonota_bytes, size_t phonota_len,
                              const phon_ota_options_t* options,
                              phon_ota_progress_fn progress_cb, void* user_data,
@@ -818,6 +862,7 @@ int32_t phon_openhaylou_client_set_game_mode(phon_openhaylou_client_t* client, b
 int32_t phon_openhaylou_client_set_multipoint(phon_openhaylou_client_t* client, bool enabled);
 int32_t phon_openhaylou_client_refresh_connected_peers(phon_openhaylou_client_t* client);
 int32_t phon_openhaylou_client_set_touch_gesture(phon_openhaylou_client_t* client, phon_gesture_mapping_t mapping);
+int32_t phon_openhaylou_client_set_touch_sleep_mode(phon_openhaylou_client_t* client, bool enabled);
 
 /* ==========================================================================
  * Firmware .ufw Verification & JieLi RCSP OTA
@@ -868,6 +913,8 @@ typedef struct phon_session_snapshot {
     phon_cue_config_t cue_config;
     bool has_device_name;
     char device_name[64];
+    bool has_build_info;
+    phon_build_info_t build_info;
     uint64_t state_revision;
     uint32_t pending_mutations;
     bool last_mutation_rolled_back;

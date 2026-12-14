@@ -104,6 +104,7 @@ struct DeviceCapabilities {
     bool supports_find_device = false;
     bool supports_factory_reset = false;
     bool supports_touch_gestures = false;
+    bool supports_touch_sleep_mode = false;
     bool supports_wear_detection = false;
     bool supports_auto_off_timer = false;
     bool supports_jieli_ufw_ota = false;

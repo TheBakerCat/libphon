@@ -118,16 +118,18 @@ enum EventOrdinal : uint8_t {
     EventOrdSpatialMode = 0x0D,
 };
 
-// Opcode 0xF2 / 0xF3 16-bit BE device config IDs
+// Opcode 0xF2 / 0xF3 16-bit BE device config IDs (Haylou V1.5.8 HOP_CONFIG_*)
 enum ConfigId : uint16_t {
     ConfigTouchLeft = 0x0001,
+    ConfigTouchGestureTable = 0x0002, // HOP_CONFIG_CUSTOMS_BUTTON: [trigger, left_action, right_action]
     ConfigWearDetection = 0x0003,
     ConfigAutoOffTimer = 0x0004,
-    ConfigTouchGestureTable = 0x0006,
+    ConfigEarbudCompactness = 0x0006, // HOP_CONFIG_EARBUD_COMPACTNESS
     ConfigEqMode = 0x0007,
     ConfigBluetoothName = 0x0008,
     ConfigFindHeadset = 0x0009,
     ConfigAncDepthLevel = 0x000B,
+    ConfigDeviceSleepMode = 0x000F,   // HOP_CONFIG_DEVICE_SLEEP (global touch-disable)
     ConfigMultipoint = 0x0010,
     ConfigLdac = 0x0012,
     ConfigWindNoise = 0x0013,
@@ -233,7 +235,14 @@ namespace commands {
 [[nodiscard]] std::vector<uint8_t> build_factory_reset(uint8_t seq);
 [[nodiscard]] std::vector<uint8_t> build_set_auto_off_timer(uint8_t seq, uint16_t minutes);
 [[nodiscard]] std::vector<uint8_t> build_set_wear_detection(uint8_t seq, bool enabled);
-[[nodiscard]] std::vector<uint8_t> build_set_touch_gesture(uint8_t seq, const TouchGestureMapping& mapping);
+[[nodiscard]] std::vector<uint8_t> build_get_touch_gestures(uint8_t seq);
+[[nodiscard]] std::vector<uint8_t> build_set_touch_gesture(
+    uint8_t seq,
+    TouchGestureTrigger trigger,
+    TouchGestureAction left_action,
+    TouchGestureAction right_action);
+[[nodiscard]] std::vector<uint8_t> build_get_touch_sleep_mode(uint8_t seq);
+[[nodiscard]] std::vector<uint8_t> build_set_touch_sleep_mode(uint8_t seq, bool enabled);
 
 } // namespace commands
 

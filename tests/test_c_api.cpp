@@ -21,7 +21,14 @@ PHON_TEST(c99_ffi_full_lifecycle_and_callback_transport) {
     PHON_REQUIRE(phon_registry_find_by_pid(0x22, &s40_prof) == PHON_OK);
     PHON_CHECK(s40_prof.model_id == PHON_MODEL_S40);
     PHON_CHECK(s40_prof.capabilities.supports_wind_noise_reduction);
+    PHON_CHECK(!s40_prof.capabilities.supports_touch_gestures);
+    PHON_CHECK(!s40_prof.capabilities.supports_touch_sleep_mode);
     PHON_CHECK(s40_prof.capabilities.eq_band_count == 10u);
+
+    phon_device_profile_t x1_prof{};
+    PHON_REQUIRE(phon_registry_find_by_model(PHON_MODEL_X1_2023, &x1_prof) == PHON_OK);
+    PHON_CHECK(x1_prof.capabilities.supports_touch_gestures);
+    PHON_CHECK(x1_prof.capabilities.supports_touch_sleep_mode);
 
     uint16_t freqs[PHON_EQ_BAND_COUNT]{};
     phon_s40_band_frequencies(freqs);
@@ -114,4 +121,15 @@ PHON_TEST(c99_ffi_full_lifecycle_and_callback_transport) {
     PHON_CHECK(phon_openhaylou_client_set_game_mode(cb_client, true) == PHON_OK);
     phon_openhaylou_client_destroy(cb_client);
     phon_transport_destroy(ctx.handle);
+
+    // TWS sleep mode C API round-trip
+    phon_transport_t* x1_sim = phon_transport_create_simulated_by_model_id(PHON_MODEL_X1_2023);
+    phon_openhaylou_client_t* x1_client = phon_openhaylou_client_create(x1_sim);
+    PHON_REQUIRE(phon_openhaylou_client_connect(x1_client, PHON_REDACTED_MAC, PHON_MODEL_X1_2023, true) == PHON_OK);
+    PHON_CHECK(phon_openhaylou_client_set_touch_sleep_mode(x1_client, true) == PHON_OK);
+    phon_openhaylou_state_t x1_st{};
+    PHON_REQUIRE(phon_openhaylou_client_sync_full_state(x1_client, &x1_st) == PHON_OK);
+    PHON_CHECK(x1_st.touch_sleep_mode_enabled);
+    phon_openhaylou_client_destroy(x1_client);
+    phon_transport_destroy(x1_sim);
 }

@@ -4,6 +4,7 @@
  */
 
 #include "test_framework.hpp"
+#include "phon/crash_report.hpp"
 #include "phon/phon_gatt.hpp"
 #include "cphon/c_api.h"
 #include "phon/ufw.hpp"
@@ -1444,4 +1445,142 @@ PHON_TEST(phon_transient_dropped_write_retries_under_a2dp_load) {
     auto res = client.set_anc(PhonAncMode::Off, PhonAncDepth::Deep, false, 1200u);
     PHON_REQUIRE(res.ok());
     PHON_CHECK(writes.load() == 2);
+}
+
+PHON_TEST(phon_build_info_bank_switch_logs_and_multislot_crash) {
+    auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+
+    // Seed 2 valid crash slots into 0x35 store
+    std::array<uint32_t, 16> regs1{};
+    regs1[15] = 0x00124000u;
+    auto slot0 = encode_crash_slot(kCrashBank1Base, 1234u, regs1, 0x00011111u, 0x00011120u, 0x10u, "wdt reset slot0");
+    std::array<uint32_t, 16> regs2{};
+    regs2[15] = 0x00125000u;
+    auto slot1 = encode_crash_slot(kCrashBank2Base, 5678u, regs2, 0x000FB200u, 0x000FB220u, 0x20u, "assert fail slot1");
+    std::vector<uint8_t> two_slots;
+    two_slots.insert(two_slots.end(), slot0.begin(), slot0.end());
+    two_slots.insert(two_slots.end(), slot1.begin(), slot1.end());
+    sim->set_simulated_crash_dump(two_slots);
+
+    PhonGattClient client(sim);
+    PHON_REQUIRE(client.connect("PHON-DIAG-SIM").ok());
+
+    auto snap_res = client.hydrate_full_session(3000u);
+    PHON_REQUIRE(snap_res.ok());
+    PHON_REQUIRE(snap_res.value->has_build_info);
+    PHON_CHECK(snap_res.value->build_info.major == 0u);
+    PHON_CHECK(snap_res.value->build_info.minor == 2u);
+    PHON_CHECK(snap_res.value->build_info.patch == 0u);
+    PHON_CHECK(!snap_res.value->build_info.is_release);
+    PHON_CHECK(snap_res.value->build_info.active_bank == 1u);
+    PHON_CHECK(snap_res.value->build_info.bank1_valid && snap_res.value->build_info.bank2_valid);
+    PHON_CHECK(snap_res.value->build_info.bank1_seq == 3u);
+    PHON_CHECK(snap_res.value->build_info.bank2_seq == 2u);
+    PHON_CHECK(snap_res.value->build_info.version_string == "0.2.0-sim");
+    PHON_CHECK(snap_res.value->build_info.model_name == "Haylou S40");
+
+    // 0x37 bank switch updates active_bank and increments seq
+    PHON_REQUIRE(client.switch_bank(2u, 2000u).ok());
+    auto binfo2 = client.get_build_info(2000u);
+    PHON_REQUIRE(binfo2.ok());
+    PHON_CHECK(binfo2.value->active_bank == 2u);
+    PHON_CHECK(binfo2.value->bank2_seq > 2u);
+    PHON_CHECK(client.snapshot().build_info.active_bank == 2u);
+
+    // 0x38 paginated runtime device logs (> 480 bytes -> multi-page fetch)
+    auto logs = client.read_device_logs(2000u);
+    PHON_REQUIRE(logs.ok());
+    PHON_CHECK(logs.value->size() > 480u);
+    PHON_CHECK(logs.value->find("Phon-S40 JL708N") != std::string::npos);
+
+    // Multi-slot 0x35 crash dump parsing
+    auto all_crashes = client.read_all_crash_dumps(2000u);
+    PHON_REQUIRE(all_crashes.ok());
+    PHON_REQUIRE(all_crashes.value->size() == 2u);
+    PHON_CHECK((*all_crashes.value)[0].slot_index == 0u);
+    PHON_CHECK((*all_crashes.value)[0].bank == 1u);
+    PHON_CHECK((*all_crashes.value)[0].sp == 0x00124000u);
+    PHON_CHECK((*all_crashes.value)[0].crc_valid);
+    PHON_CHECK((*all_crashes.value)[0].log_tail == "wdt reset slot0");
+    PHON_CHECK((*all_crashes.value)[1].slot_index == 1u);
+    PHON_CHECK((*all_crashes.value)[1].bank == 2u);
+    PHON_CHECK((*all_crashes.value)[1].sp == 0x00125000u);
+    PHON_CHECK((*all_crashes.value)[1].log_tail == "assert fail slot1");
+    PHON_CHECK(!(*all_crashes.value)[1].formatted.empty());
+
+    // Tolerate older firmware returning ERR_UNKNOWN_OP on 0x07 during hydrate_full_session()
+    std::shared_ptr<CallbackTransport> legacy_tp;
+    CallbackTransport::Hooks legacy_hooks;
+    legacy_hooks.connect_fn = [](auto, auto, auto) { return Result<void>::success(); };
+    legacy_hooks.write_fn = [&](auto channel, std::span<const uint8_t> req) {
+        const uint8_t seq = req[3];
+        const uint8_t op = req[4];
+        if (op == PHON_OP_GET_DEVICE_STATE) {
+            std::vector<uint8_t> st(1u + PHON_DEVICE_STATE_WIRE_BYTES, 0u);
+            st[0] = PHON_GATT_STATUS_OK;
+            st[1] = 1;
+            st[4] = 1;  // active_bank = 1
+            st[5] = 80; // battery_pct = 80
+            st[16] = 1; // anc_depth = 1..3
+            legacy_tp->deliver_rx(channel, response(seq, static_cast<uint8_t>(op | 0x80u), st));
+        } else if (op == PHON_OP_GET_CAPABILITIES) {
+            std::vector<uint8_t> caps(1u + PHON_CAPABILITIES_WIRE_BYTES, 0u);
+            caps[0] = PHON_GATT_STATUS_OK;
+            caps[1] = 18;
+            legacy_tp->deliver_rx(channel, response(seq, static_cast<uint8_t>(op | 0x80u), caps));
+        } else if (op == PHON_OP_SWITCH_BANK) {
+            // Simulate immediate reboot disconnect on 0x37
+            legacy_tp->deliver_state(channel, false, "rebooting");
+        } else {
+            legacy_tp->deliver_rx(channel, response(seq, static_cast<uint8_t>(op | 0x80u), {PHON_GATT_STATUS_ERR_UNKNOWN_OP}));
+        }
+        return Result<void>::success();
+    };
+    legacy_tp = std::make_shared<CallbackTransport>(std::move(legacy_hooks));
+    PhonGattClient legacy_client(legacy_tp);
+    PHON_REQUIRE(legacy_client.connect("LEGACY-SIM").ok());
+    auto legacy_snap = legacy_client.hydrate_full_session(2000u);
+    PHON_REQUIRE(legacy_snap.ok());
+    PHON_CHECK(!legacy_snap.value->has_build_info);
+    PHON_CHECK(legacy_client.switch_bank(2u, 2000u).ok());
+
+    // C API bindings for 0x07, 0x37, 0x38, multi-slot 0x35, and action constants
+    PHON_CHECK(PHON_ACTION_NONE == 0xFF);
+    PHON_CHECK(PHON_ACTION_VOICE_ASSISTANT == 0x00);
+    PHON_CHECK(PHON_ACTION_PREV_TRACK == 0x02);
+    PHON_CHECK(PHON_ACTION_NEXT_TRACK == 0x03);
+    PHON_CHECK(PHON_ACTION_CYCLE_ANC == 0x06);
+    PHON_CHECK(PHON_ACTION_TOGGLE_GAME_MODE == 0x07);
+
+    auto* c_sim = phon_transport_create_simulated_s40();
+    phon_simulated_set_crash_dump(c_sim, two_slots.data(), two_slots.size());
+    auto* c_client = phon_gatt_client_create(c_sim);
+    PHON_REQUIRE(phon_gatt_connect(c_client, "C-DIAG-SIM") == PHON_OK);
+
+    phon_session_snapshot_t c_snap{};
+    PHON_REQUIRE(phon_gatt_hydrate_full_session(c_client, 2000u, &c_snap, nullptr) == PHON_OK);
+    PHON_REQUIRE(c_snap.has_build_info);
+    PHON_CHECK(std::string(c_snap.build_info.version_string) == "0.2.0-sim");
+
+    PHON_REQUIRE(phon_gatt_switch_bank(c_client, 2u, 2000u, nullptr) == PHON_OK);
+    phon_build_info_t c_binfo{};
+    PHON_REQUIRE(phon_gatt_get_build_info(c_client, &c_binfo, 2000u, nullptr) == PHON_OK);
+    PHON_CHECK(c_binfo.active_bank == 2u);
+
+    char log_buf[1024]{};
+    size_t log_len = 0;
+    PHON_REQUIRE(phon_gatt_read_device_logs(c_client, log_buf, sizeof(log_buf), &log_len, 2000u, nullptr) == PHON_OK);
+    PHON_CHECK(log_len > 480u);
+    PHON_CHECK(std::string(log_buf).find("Phon-S40 JL708N") != std::string::npos);
+
+    phon_crash_slot_t c_slots[4]{};
+    size_t slot_count = 0;
+    PHON_REQUIRE(phon_gatt_read_all_crash_dumps(c_client, c_slots, 4u, &slot_count, 2000u, nullptr) == PHON_OK);
+    PHON_REQUIRE(slot_count == 2u);
+    PHON_CHECK(c_slots[1].slot_index == 1u);
+    PHON_CHECK(c_slots[1].bank == 2u);
+    PHON_CHECK(std::string(c_slots[1].log_tail) == "assert fail slot1");
+
+    phon_gatt_client_destroy(c_client);
+    phon_transport_destroy(c_sim);
 }

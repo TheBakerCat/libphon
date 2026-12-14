@@ -921,7 +921,8 @@ Result<DeviceState> OpenHaylouClient::sync_full_state() {
         }
     }
 
-    // 3. Best-effort F3 ReadDeviceConfig reads for ANC depth (0x000B) and EQ preset (0x0007)
+    // 3. Best-effort F3 ReadDeviceConfig reads for ANC depth (0x000B), EQ preset (0x0007),
+    //    touch gesture table (0x0002), and device sleep mode (0x000F)
     if (consecutive_timeouts < 2u && caps.supports_anc_depth) {
         const uint8_t s = impl_->next_seq();
         auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_read_anc_depth(s), 1200u);
@@ -932,6 +933,20 @@ Result<DeviceState> OpenHaylouClient::sync_full_state() {
     if (consecutive_timeouts < 2u && caps.supports_eq_presets) {
         const uint8_t s = impl_->next_seq();
         auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_read_eq_preset(s), 1200u);
+        if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
+            return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
+        }
+    }
+    if (consecutive_timeouts < 2u && caps.supports_touch_gestures) {
+        const uint8_t s = impl_->next_seq();
+        auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_get_touch_gestures(s), 1200u);
+        if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
+            return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
+        }
+    }
+    if (consecutive_timeouts < 2u && caps.supports_touch_sleep_mode) {
+        const uint8_t s = impl_->next_seq();
+        auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_get_touch_sleep_mode(s), 1200u);
         if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
             return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
         }
@@ -1055,6 +1070,7 @@ Result<void> OpenHaylouClient::factory_reset() {
         impl_->state.wind_noise_reduction = false;
         impl_->state.game_mode_enabled = false;
         impl_->state.spatial_mode = SpatialAudioMode::Off;
+        impl_->state.touch_sleep_mode_enabled = false;
     }
     impl_->publish_state_change();
     return Result<void>::success();
@@ -1425,9 +1441,38 @@ Result<std::vector<ConnectedPeer>> OpenHaylouClient::refresh_connected_peers() {
     return Result<std::vector<ConnectedPeer>>::success(state().connected_peers);
 }
 
+Result<void> OpenHaylouClient::set_touch_gesture(
+    bool right_side,
+    TouchGestureTrigger trigger,
+    TouchGestureAction action) {
+    return set_touch_gesture(TouchGestureMapping{right_side, trigger, action});
+}
+
 Result<void> OpenHaylouClient::set_touch_gesture(const TouchGestureMapping& mapping) {
+    TouchGestureAction left_action = TouchGestureAction::None;
+    TouchGestureAction right_action = TouchGestureAction::None;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        for (const auto& g : impl_->state.gestures) {
+            if (g.trigger == mapping.trigger) {
+                if (g.right_side) {
+                    right_action = g.action;
+                } else {
+                    left_action = g.action;
+                }
+            }
+        }
+    }
+    if (mapping.right_side) {
+        right_action = mapping.action;
+    } else {
+        left_action = mapping.action;
+    }
+
     const uint8_t s = impl_->next_seq();
-    auto r = impl_->transact_raw_frame(wire::WriteDeviceConfig, commands::build_set_touch_gesture(s, mapping));
+    auto r = impl_->transact_raw_frame(
+        wire::WriteDeviceConfig,
+        commands::build_set_touch_gesture(s, mapping.trigger, left_action, right_action));
     if (!r.ok()) {
         return Result<void>::failure(r.error.code, r.error.message, r.error.device_status);
     }
@@ -1445,6 +1490,23 @@ Result<void> OpenHaylouClient::set_touch_gesture(const TouchGestureMapping& mapp
     }
     impl_->publish_state_change();
     return Result<void>::success();
+}
+
+Result<void> OpenHaylouClient::set_touch_sleep_mode(bool enabled) {
+    const uint8_t s = impl_->next_seq();
+    bool prev = false;
+    bool captured = false;
+    return impl_->run_optimistic(
+        [&](DeviceState& st) {
+            if (!captured) { prev = st.touch_sleep_mode_enabled; captured = true; }
+            st.touch_sleep_mode_enabled = enabled;
+        },
+        [&](DeviceState& st) { st.touch_sleep_mode_enabled = prev; },
+        [&]() {
+            auto r = impl_->transact_raw_frame(wire::WriteDeviceConfig, commands::build_set_touch_sleep_mode(s, enabled));
+            return r.ok() ? Result<void>::success()
+                          : Result<void>::failure(r.error.code, r.error.message, r.error.device_status);
+        });
 }
 
 Result<OpenHaylouFrame> OpenHaylouClient::send_command(

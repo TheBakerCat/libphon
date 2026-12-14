@@ -97,6 +97,11 @@ public:
     [[nodiscard]] Result<void> set_multipoint(bool enabled);
     [[nodiscard]] Result<std::vector<ConnectedPeer>> refresh_connected_peers();
     [[nodiscard]] Result<void> set_touch_gesture(const TouchGestureMapping& mapping);
+    [[nodiscard]] Result<void> set_touch_gesture(
+        bool right_side,
+        TouchGestureTrigger trigger,
+        TouchGestureAction action);
+    [[nodiscard]] Result<void> set_touch_sleep_mode(bool enabled);
 
     // Raw command escape hatch (returns decoded response frame)
     [[nodiscard]] Result<OpenHaylouFrame> send_command(

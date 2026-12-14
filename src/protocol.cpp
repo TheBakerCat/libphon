@@ -417,13 +417,30 @@ std::vector<uint8_t> build_set_wear_detection(uint8_t seq, bool enabled) {
     return build_write_config(seq, wire::ConfigWearDetection, body);
 }
 
-std::vector<uint8_t> build_set_touch_gesture(uint8_t seq, const TouchGestureMapping& mapping) {
+std::vector<uint8_t> build_get_touch_gestures(uint8_t seq) {
+    return build_read_config(seq, wire::ConfigTouchGestureTable);
+}
+
+std::vector<uint8_t> build_set_touch_gesture(
+    uint8_t seq,
+    TouchGestureTrigger trigger,
+    TouchGestureAction left_action,
+    TouchGestureAction right_action) {
     const std::array<uint8_t, 3> body = {
-        static_cast<uint8_t>(mapping.right_side ? 0x01u : 0x00u),
-        static_cast<uint8_t>(mapping.trigger),
-        static_cast<uint8_t>(mapping.action),
+        static_cast<uint8_t>(trigger),
+        static_cast<uint8_t>(left_action),
+        static_cast<uint8_t>(right_action),
     };
     return build_write_config(seq, wire::ConfigTouchGestureTable, body);
+}
+
+std::vector<uint8_t> build_get_touch_sleep_mode(uint8_t seq) {
+    return build_read_config(seq, wire::ConfigDeviceSleepMode);
+}
+
+std::vector<uint8_t> build_set_touch_sleep_mode(uint8_t seq, bool enabled) {
+    const std::array<uint8_t, 1> body = {static_cast<uint8_t>(enabled ? 0x01u : 0x00u)};
+    return build_write_config(seq, wire::ConfigDeviceSleepMode, body);
 }
 
 } // namespace commands
@@ -681,6 +698,34 @@ Result<bool> apply_inbound_frame_to_state(const OpenHaylouFrame& frame, DeviceSt
                 (static_cast<uint16_t>(p[pos + 1]) << 8u) | p[pos + 2]);
             const std::span<const uint8_t> val(p.data() + pos + 3, rlen - 2u);
             switch (cfg_id) {
+                case wire::ConfigTouchGestureTable:
+                    if (val.size() >= 3u && (val.size() % 3u) == 0u) {
+                        auto upsert = [&](bool right_side, TouchGestureTrigger trig, TouchGestureAction act) {
+                            auto it = std::find_if(state.gestures.begin(), state.gestures.end(), [&](const auto& g) {
+                                return g.right_side == right_side && g.trigger == trig;
+                            });
+                            if (it != state.gestures.end()) {
+                                it->action = act;
+                            } else {
+                                state.gestures.push_back(TouchGestureMapping{right_side, trig, act});
+                            }
+                        };
+                        for (size_t i = 0; i < val.size(); i += 3u) {
+                            if (val[i] <= static_cast<uint8_t>(TouchGestureTrigger::LongPress)) {
+                                const auto trig = static_cast<TouchGestureTrigger>(val[i]);
+                                upsert(false, trig, static_cast<TouchGestureAction>(val[i + 1u]));
+                                upsert(true, trig, static_cast<TouchGestureAction>(val[i + 2u]));
+                                changed = true;
+                            }
+                        }
+                    }
+                    break;
+                case wire::ConfigDeviceSleepMode:
+                    if (!val.empty() && val[0] != 0xFFu) {
+                        state.touch_sleep_mode_enabled = (val[0] != 0);
+                        changed = true;
+                    }
+                    break;
                 case wire::ConfigEqMode:
                     // Handles both APK 1-byte (03 00 07 mm) and S40 v1.0.3.0 2-byte (04 00 07 mm mm)
                     if (!val.empty()) {

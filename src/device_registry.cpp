@@ -49,7 +49,8 @@ DeviceCapabilities make_s40_capabilities() {
     c.supports_bluetooth_rename = true;
     c.supports_find_device = true;
     c.supports_factory_reset = true;
-    c.supports_touch_gestures = true;
+    c.supports_touch_gestures = false;
+    c.supports_touch_sleep_mode = false;
     c.supports_wear_detection = true;
     c.supports_auto_off_timer = true;
     c.supports_jieli_ufw_ota = true;
@@ -72,7 +73,8 @@ DeviceCapabilities make_over_ear_capabilities(bool anc_depth, bool ldac, bool sp
     c.supports_bluetooth_rename = true;
     c.supports_find_device = true;
     c.supports_factory_reset = true;
-    c.supports_touch_gestures = true;
+    c.supports_touch_gestures = false;
+    c.supports_touch_sleep_mode = false;
     c.supports_auto_off_timer = true;
     c.supports_jieli_ufw_ota = (ota == OtaFamily::JieliRcsp);
     c.eq_band_count = 10;
@@ -97,12 +99,13 @@ DeviceCapabilities make_flagship_tws_capabilities(bool ldac_and_spatial, bool ad
     c.supports_find_device = true;
     c.supports_factory_reset = true;
     c.supports_touch_gestures = true;
+    c.supports_touch_sleep_mode = false;
     c.supports_jieli_ufw_ota = true;
     c.eq_band_count = 10;
     return c;
 }
 
-DeviceCapabilities make_standard_tws_capabilities(bool has_anc, bool has_multipoint, bool has_wear, OtaFamily ota) {
+DeviceCapabilities make_standard_tws_capabilities(bool has_anc, bool has_multipoint, bool has_wear, OtaFamily ota, bool has_touch_sleep = false) {
     DeviceCapabilities c{};
     c.supports_tws_battery = true;
     c.supports_anc = has_anc;
@@ -116,12 +119,13 @@ DeviceCapabilities make_standard_tws_capabilities(bool has_anc, bool has_multipo
     c.supports_find_device = true;
     c.supports_factory_reset = true;
     c.supports_touch_gestures = true;
+    c.supports_touch_sleep_mode = has_touch_sleep;
     c.supports_jieli_ufw_ota = (ota == OtaFamily::JieliRcsp);
     c.eq_band_count = 0;
     return c;
 }
 
-DeviceCapabilities make_open_ear_capabilities(bool single_battery, bool spatial_audio, OtaFamily ota) {
+DeviceCapabilities make_open_ear_capabilities(bool single_battery, bool spatial_audio, OtaFamily ota, bool has_touch_sleep = false) {
     DeviceCapabilities c{};
     c.supports_single_battery = single_battery;
     c.supports_tws_battery = !single_battery;
@@ -136,6 +140,7 @@ DeviceCapabilities make_open_ear_capabilities(bool single_battery, bool spatial_
     c.supports_find_device = true;
     c.supports_factory_reset = true;
     c.supports_touch_gestures = true;
+    c.supports_touch_sleep_mode = has_touch_sleep;
     c.supports_jieli_ufw_ota = (ota == OtaFamily::JieliRcsp);
     c.eq_band_count = 0;
     return c;
@@ -204,26 +209,26 @@ const std::vector<DeviceProfile>& DeviceRegistry::all_profiles() {
             // 0..21: Official module_tws EarbudModel catalog (APK V1.5.6 + V1.5.8)
             {ModelId::S35, 1, 0x10, 0x10, "S35", "Haylou S35 ANC", "S35", DeviceGroup::Headset, DeviceFormFactor::OverEarHeadphone, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::Bes, {"S35 ANC"}, s40_presets, make_over_ear_capabilities(true, false, false, OtaFamily::Bes)},
             {ModelId::S35Jl, 1, 0x10, 0x17, "S35_JL", "Haylou S35 ANC", "S35", DeviceGroup::Headset, DeviceFormFactor::OverEarHeadphone, false, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"S35 ANC"}, s40_presets, make_over_ear_capabilities(true, false, false, OtaFamily::JieliRcsp)},
-            {ModelId::X1_2023, 1, 0x11, 0x11, "X1", "Haylou X1 2023", "T003", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"X1 2023"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp)},
-            {ModelId::W1Anc, 1, 0x12, 0x12, "X2", "Haylou W1 ANC", "T007", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"W1 ANC"}, tws_presets, make_standard_tws_capabilities(true, false, true, OtaFamily::JieliRcsp)},
-            {ModelId::PurfreeLite, 1, 0x13, 0x13, "BC04", "Haylou PurFree Lite", "BC04", DeviceGroup::OpenBack, DeviceFormFactor::OpenEarBoneConduction, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::OtherVendor, {"Haylou Purfree Lite", "PurFree Lite"}, tws_presets, make_open_ear_capabilities(true, false, OtaFamily::OtherVendor)},
+            {ModelId::X1_2023, 1, 0x11, 0x11, "X1", "Haylou X1 2023", "T003", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"X1 2023"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp, true)},
+            {ModelId::W1Anc, 1, 0x12, 0x12, "X2", "Haylou W1 ANC", "T007", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"W1 ANC"}, tws_presets, make_standard_tws_capabilities(true, false, true, OtaFamily::JieliRcsp, true)},
+            {ModelId::PurfreeLite, 1, 0x13, 0x13, "BC04", "Haylou PurFree Lite", "BC04", DeviceGroup::OpenBack, DeviceFormFactor::OpenEarBoneConduction, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::OtherVendor, {"Haylou Purfree Lite", "PurFree Lite"}, tws_presets, make_open_ear_capabilities(true, false, OtaFamily::OtherVendor, true)},
             {ModelId::S30, 1, 0x14, 0x14, "S30", "Haylou S30", "S30", DeviceGroup::Headset, DeviceFormFactor::OverEarHeadphone, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"S30 ANC"}, s40_presets, make_over_ear_capabilities(false, false, true, OtaFamily::JieliRcsp)},
-            {ModelId::X1Plus, 1, 0x15, 0x15, "T013", "Haylou X1 Plus", "T013", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Haylou X1 PLUS", "X1 Plus"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp)},
-            {ModelId::X1PlusJl, 1, 0x15, 0x18, "T013_JL", "Haylou X1 Plus", "T013", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, false, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Haylou X1 PLUS"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp)},
-            {ModelId::MoriPro, 1, 0x16, 0x16, "T016", "Haylou Mori Pro", "T016", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Mori Pro"}, tws_presets, make_standard_tws_capabilities(true, true, false, OtaFamily::JieliRcsp)},
-            {ModelId::MoriProPlus, 1, 0x16, 0x23, "T016_PLUS", "Haylou Mori Pro", "T016", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, false, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Mori Pro"}, tws_presets, make_standard_tws_capabilities(true, true, false, OtaFamily::JieliRcsp)},
-            {ModelId::MoriPlus, 1, 0x24, 0x24, "T016_PLUS_NEW", "Haylou Mori Plus", "T016P", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Mori Plus"}, tws_presets, make_standard_tws_capabilities(true, true, false, OtaFamily::JieliRcsp)},
+            {ModelId::X1Plus, 1, 0x15, 0x15, "T013", "Haylou X1 Plus", "T013", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Haylou X1 PLUS", "X1 Plus"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp, true)},
+            {ModelId::X1PlusJl, 1, 0x15, 0x18, "T013_JL", "Haylou X1 Plus", "T013", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, false, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Haylou X1 PLUS"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp, true)},
+            {ModelId::MoriPro, 1, 0x16, 0x16, "T016", "Haylou Mori Pro", "T016", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Mori Pro"}, tws_presets, make_standard_tws_capabilities(true, true, false, OtaFamily::JieliRcsp, true)},
+            {ModelId::MoriProPlus, 1, 0x16, 0x23, "T016_PLUS", "Haylou Mori Pro", "T016", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, false, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Mori Pro"}, tws_presets, make_standard_tws_capabilities(true, true, false, OtaFamily::JieliRcsp, true)},
+            {ModelId::MoriPlus, 1, 0x24, 0x24, "T016_PLUS_NEW", "Haylou Mori Plus", "T016P", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Mori Plus"}, tws_presets, make_standard_tws_capabilities(true, true, false, OtaFamily::JieliRcsp, true)},
             {ModelId::FlowbudsN55, 1, 0x25, 0x25, "T021", "Haylou Flowbuds N55", "T021", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, google_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"HAYLOU Flowbuds N55", "Flowbuds N55"}, s40_presets, make_flagship_tws_capabilities(true, true)},
             {ModelId::FlowbudsN50, 1, 0x26, 0x26, "HT02", "Haylou Flowbuds N50", "HT02", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"HAYLOU Flowbuds N50", "Flowbuds N50"}, s40_presets, make_flagship_tws_capabilities(false, false)},
-            {ModelId::FlowbudsN10, 1, 0x28, 0x28, "HT06", "Haylou Flowbuds N10", "HT06", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowbuds N10"}, tws_presets, make_standard_tws_capabilities(true, false, false, OtaFamily::JieliRcsp)},
+            {ModelId::FlowbudsN10, 1, 0x28, 0x28, "HT06", "Haylou Flowbuds N10", "HT06", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowbuds N10"}, tws_presets, make_standard_tws_capabilities(true, false, false, OtaFamily::JieliRcsp, false)},
             {ModelId::FlowbudsN70, 1, 0x29, 0x29, "HT03", "Haylou Flowbuds N70", "HT03", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowbuds N70"}, s40_presets, make_flagship_tws_capabilities(true, true)},
-            {ModelId::Earhook1, 1, 0x20, 0x20, "OW02", "Haylou Earhook 1", "OW02", DeviceGroup::Tws, DeviceFormFactor::OpenEarHookOrClip, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Earhook 1"}, tws_presets, make_open_ear_capabilities(false, false, OtaFamily::JieliRcsp)},
-            {ModelId::Airfree, 1, 0x19, 0x19, "OW03", "Haylou Airfree", "OW03", DeviceGroup::Tws, DeviceFormFactor::OpenEarHookOrClip, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Airfree"}, tws_presets, make_open_ear_capabilities(false, true, OtaFamily::JieliRcsp)},
-            {ModelId::X1Ace, 1, 0x21, 0x21, "X1L", "Haylou X1 Ace", "X1L", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Haylou X1 ACE", "X1 Ace"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp)},
+            {ModelId::Earhook1, 1, 0x20, 0x20, "OW02", "Haylou Earhook 1", "OW02", DeviceGroup::Tws, DeviceFormFactor::OpenEarHookOrClip, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Earhook 1"}, tws_presets, make_open_ear_capabilities(false, false, OtaFamily::JieliRcsp, true)},
+            {ModelId::Airfree, 1, 0x19, 0x19, "OW03", "Haylou Airfree", "OW03", DeviceGroup::Tws, DeviceFormFactor::OpenEarHookOrClip, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Airfree"}, tws_presets, make_open_ear_capabilities(false, true, OtaFamily::JieliRcsp, true)},
+            {ModelId::X1Ace, 1, 0x21, 0x21, "X1L", "Haylou X1 Ace", "X1L", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Haylou X1 ACE", "X1 Ace"}, tws_presets, make_standard_tws_capabilities(false, false, false, OtaFamily::JieliRcsp, true)},
             {ModelId::S40, 1, 0x22, 0x22, "S40", "Haylou S40", "S40", DeviceGroup::Headset, DeviceFormFactor::OverEarHeadphone, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"HAYLOU S40", "S40 ANC"}, s40_presets, make_s40_capabilities()},
             {ModelId::FlowLoopS33, 1, 0x27, 0x27, "HD01", "Haylou FlowLoop S33", "HD01", DeviceGroup::Headset, DeviceFormFactor::OverEarHeadphone, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"HAYLOU FlowLoop S33", "FlowLoop S33"}, s40_presets, make_over_ear_capabilities(true, false, false, OtaFamily::JieliRcsp)},
-            {ModelId::Flowbuds10, 1, 0x30, 0x30, "TW01", "Haylou Flowbuds 10", "TW01", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowbuds 10"}, tws_presets, make_standard_tws_capabilities(true, false, false, OtaFamily::JieliRcsp)},
-            {ModelId::FlowclipC50, 1, 0x31, 0x31, "OW06", "Haylou Flowclip C50", "OW06", DeviceGroup::Tws, DeviceFormFactor::OpenEarHookOrClip, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowclip C50"}, tws_presets, make_open_ear_capabilities(false, false, OtaFamily::JieliRcsp)},
+            {ModelId::Flowbuds10, 1, 0x30, 0x30, "TW01", "Haylou Flowbuds 10", "TW01", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowbuds 10"}, tws_presets, make_standard_tws_capabilities(true, false, false, OtaFamily::JieliRcsp, false)},
+            {ModelId::FlowclipC50, 1, 0x31, 0x31, "OW06", "Haylou Flowclip C50", "OW06", DeviceGroup::Tws, DeviceFormFactor::OpenEarHookOrClip, true, haylou_uuid, haylou_uuid, rcsp_ble, OtaFamily::JieliRcsp, {"Flowclip C50"}, tws_presets, make_open_ear_capabilities(false, false, OtaFamily::JieliRcsp, true)},
 
             // 22..25: Official APK EarbudLeControl / EarbudsBleUUIDs BLE GATT (0000c010-...) family
             {ModelId::T19, 1, 0x01, 0x01, "T19", "Haylou T19", "T19", DeviceGroup::Tws, DeviceFormFactor::TwsInEar, true, haylou_uuid, haylou_uuid, legacy_ble, OtaFamily::OtherVendor, {"HAYLOU T19"}, tws_presets, make_standard_tws_capabilities(false, false, true, OtaFamily::OtherVendor)},

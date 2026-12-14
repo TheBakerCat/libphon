@@ -49,6 +49,19 @@ struct SimulatedS40Transport::Impl {
 
     // Phon GATT state
     uint8_t phon_active_bank = 1;
+    uint16_t phon_bank1_seq = 3;
+    uint16_t phon_bank2_seq = 2;
+    std::string phon_device_logs =
+        "[00:00:00.012] I/boot: Phon-S40 JL708N dual-bank loader active_bank=1 seq=3\n"
+        "[00:00:00.085] I/audio: 48kHz DSP pipeline online (PEQ=64, convolver=1024taps)\n"
+        "[00:00:00.214] I/anc: FF/FB hybrid ANC calibrated, quiet_room=auto, wind=auto\n"
+        "[00:00:01.040] I/bt: Classic A2DP LDAC 96kHz + LE Audio PACS/ASCS/BASS registered\n"
+        "[00:00:01.490] I/ble: Phon GATT v1 service online, ATT MTU=517, DLE=251/2120us\n"
+        "[00:00:02.310] I/imu: QMI8658 6-axis IMU active, P11 smart sleep armed\n"
+        "[00:00:04.105] I/power: VBAT=3980mV (85%), VBUS=0, charger=idle\n"
+        "[00:00:08.640] I/mp: Multipoint policy=call_priority, connected_hosts=2\n"
+        "[00:00:12.005] I/kv: CRC32 2-sector KV store healthy (wear_seq=42, 0 errors)\n"
+        "[00:00:15.220] I/sync: Runtime telemetry stream nominal; zero dropped DMA frames\n";
     uint16_t phon_battery_mv = 3980;
     uint8_t phon_charging_flags = 0;
     PhonAudioMode phon_audio_mode = PhonAudioMode::ClassicLdac;
@@ -205,6 +218,7 @@ struct SimulatedS40Transport::Impl {
         hw.find_my_ringing_left = false;
         hw.find_my_ringing_right = false;
         hw.auto_off_minutes = 0;
+        hw.touch_sleep_mode_enabled = false;
     }
 
     uint8_t map_eq_preset_to_vm_idx(EqPreset p) const noexcept {
@@ -478,6 +492,43 @@ struct SimulatedS40Transport::Impl {
                         out.insert(out.end(), rec.begin(), rec.end());
                         break;
                     }
+                    case wire::ConfigTouchGestureTable: {
+                        std::vector<uint8_t> tuples;
+                        for (uint8_t t = 0; t <= static_cast<uint8_t>(TouchGestureTrigger::LongPress); ++t) {
+                            const auto trig = static_cast<TouchGestureTrigger>(t);
+                            bool found = false;
+                            TouchGestureAction left = TouchGestureAction::None;
+                            TouchGestureAction right = TouchGestureAction::None;
+                            for (const auto& g : hw.gestures) {
+                                if (g.trigger == trig) {
+                                    found = true;
+                                    if (g.right_side) {
+                                        right = g.action;
+                                    } else {
+                                        left = g.action;
+                                    }
+                                }
+                            }
+                            if (found) {
+                                tuples.push_back(t);
+                                tuples.push_back(static_cast<uint8_t>(left));
+                                tuples.push_back(static_cast<uint8_t>(right));
+                            }
+                        }
+                        if (!tuples.empty()) {
+                            out.push_back(static_cast<uint8_t>(2u + tuples.size()));
+                            out.push_back(0x00u);
+                            out.push_back(0x02u);
+                            out.insert(out.end(), tuples.begin(), tuples.end());
+                        }
+                        break;
+                    }
+                    case wire::ConfigDeviceSleepMode: {
+                        const std::array<uint8_t, 4> rec = {
+                            0x03, 0x00, 0x0F, static_cast<uint8_t>(hw.touch_sleep_mode_enabled ? 1 : 0)};
+                        out.insert(out.end(), rec.begin(), rec.end());
+                        break;
+                    }
                     default: {
                         const std::array<uint8_t, 4> rec = {
                             0x03, static_cast<uint8_t>((cfg >> 8u) & 0xFFu), static_cast<uint8_t>(cfg & 0xFFu), 0xFFu};
@@ -514,19 +565,30 @@ struct SimulatedS40Transport::Impl {
                         }
                         break;
                     case wire::ConfigTouchGestureTable:
-                        if (val.size() >= 3u) {
-                            const bool right = (val[0] != 0);
-                            const auto trig = static_cast<TouchGestureTrigger>(val[1]);
-                            const auto act = static_cast<TouchGestureAction>(val[2]);
-                            auto it = std::find_if(hw.gestures.begin(), hw.gestures.end(), [&](const auto& g) {
-                                return g.right_side == right && g.trigger == trig;
-                            });
-                            if (it != hw.gestures.end()) {
-                                it->action = act;
-                            } else {
-                                hw.gestures.push_back(TouchGestureMapping{right, trig, act});
-                            }
+                        if (val.size() < 3u || (val.size() % 3u) != 0u) {
+                            return encode_response_frame(op, static_cast<uint8_t>(DeviceStatus::ParameterError), req.sequence, {});
                         }
+                        for (size_t i = 0; i < val.size(); i += 3u) {
+                            const auto trig = static_cast<TouchGestureTrigger>(val[i]);
+                            auto upsert = [&](bool right, TouchGestureAction act) {
+                                auto it = std::find_if(hw.gestures.begin(), hw.gestures.end(), [&](const auto& g) {
+                                    return g.right_side == right && g.trigger == trig;
+                                });
+                                if (it != hw.gestures.end()) {
+                                    it->action = act;
+                                } else {
+                                    hw.gestures.push_back(TouchGestureMapping{right, trig, act});
+                                }
+                            };
+                            upsert(false, static_cast<TouchGestureAction>(val[i + 1u]));
+                            upsert(true, static_cast<TouchGestureAction>(val[i + 2u]));
+                        }
+                        break;
+                    case wire::ConfigDeviceSleepMode:
+                        if (val.empty()) {
+                            return encode_response_frame(op, static_cast<uint8_t>(DeviceStatus::ParameterError), req.sequence, {});
+                        }
+                        hw.touch_sleep_mode_enabled = (val[0] != 0);
                         break;
                     case wire::ConfigEqMode:
                         if (!val.empty()) {
@@ -1170,7 +1232,10 @@ struct SimulatedS40Transport::Impl {
                     PhonFeatureFlags::Multipoint |
                     PhonFeatureFlags::FastSwiftPair |
                     PhonFeatureFlags::FindMyBeacons |
-                    PhonFeatureFlags::DeviceRename
+                    PhonFeatureFlags::DeviceRename |
+                    PhonFeatureFlags::BuildInfo |
+                    PhonFeatureFlags::BankSwitch |
+                    PhonFeatureFlags::DeviceLogs
                 };
                 caps.supported_codecs_mask |= PhonCodecMask::Lc3Cis | PhonCodecMask::Lc3Bis;
                 wr_le16(rsp, caps.model_id);
@@ -1207,6 +1272,25 @@ struct SimulatedS40Transport::Impl {
                 }
                 hw.bluetooth_name.assign(reinterpret_cast<const char*>(p.data()), p.size());
                 rsp.insert(rsp.end(), hw.bluetooth_name.begin(), hw.bluetooth_name.end());
+                break;
+            }
+            case PHON_OP_GET_BUILD_INFO: {
+                if (!p.empty()) { rsp[0] = PHON_GATT_STATUS_ERR_INVALID_ARG; break; }
+                rsp.push_back(0u); // major
+                rsp.push_back(2u); // minor
+                rsp.push_back(0u); // patch
+                rsp.push_back(0u); // build_flags (non-release, clean)
+                rsp.push_back(phon_active_bank);
+                rsp.push_back(PHON_BANK_FLAG_BANK1_VALID | PHON_BANK_FLAG_BANK2_VALID);
+                wr_le16(rsp, phon_bank1_seq);
+                wr_le16(rsp, phon_bank2_seq);
+                const std::string ver = "0.2.0-sim";
+                const std::string mdl = profile.display_name.substr(
+                    0, std::min<size_t>(profile.display_name.size(), PHON_MODEL_NAME_MAX_BYTES));
+                rsp.push_back(static_cast<uint8_t>(ver.size()));
+                rsp.insert(rsp.end(), ver.begin(), ver.end());
+                rsp.push_back(static_cast<uint8_t>(mdl.size()));
+                rsp.insert(rsp.end(), mdl.begin(), mdl.end());
                 break;
             }
             case 0x10: { // PEQ_SET_PREAMP
@@ -1988,6 +2072,35 @@ struct SimulatedS40Transport::Impl {
                 wr_le16(rsp, slice);
                 if (slice > 0) {
                     rsp.insert(rsp.end(), phon_crash_dump.begin() + off, phon_crash_dump.begin() + off + slice);
+                }
+                break;
+            }
+            case PHON_OP_SWITCH_BANK: {
+                if (p.size() != 5u || (p[0] != 1u && p[0] != 2u) ||
+                    rd_le32(p.data() + 1u) != PHON_SWITCH_BANK_MAGIC_LE) {
+                    rsp[0] = PHON_GATT_STATUS_ERR_INVALID_ARG;
+                    break;
+                }
+                phon_active_bank = p[0];
+                const uint16_t next_seq = static_cast<uint16_t>(std::max(phon_bank1_seq, phon_bank2_seq) + 1u);
+                if (phon_active_bank == 1u) {
+                    phon_bank1_seq = next_seq;
+                } else {
+                    phon_bank2_seq = next_seq;
+                }
+                break;
+            }
+            case PHON_OP_READ_DEVICE_LOGS: {
+                if (p.size() != 0u && p.size() != 4u) { rsp[0] = PHON_GATT_STATUS_ERR_INVALID_ARG; break; }
+                const uint16_t off = (p.size() == 4u) ? rd_le16(p.data()) : 0u;
+                uint16_t req = (p.size() == 4u) ? rd_le16(p.data() + 2) : 498u;
+                if (req > 498u) { req = 498u; }
+                const uint16_t total = static_cast<uint16_t>(phon_device_logs.size());
+                const uint16_t slice = (off < total) ? static_cast<uint16_t>(std::min<size_t>(total - off, req)) : 0u;
+                wr_le16(rsp, total);
+                wr_le16(rsp, slice);
+                if (slice > 0) {
+                    rsp.insert(rsp.end(), phon_device_logs.begin() + off, phon_device_logs.begin() + off + slice);
                 }
                 break;
             }
