@@ -62,6 +62,7 @@ enum class ModelId : uint16_t {
     Gt7 = 108,             // pid=0x48, "Haylou GT7"
     PurFreeBc01 = 109,     // pid=0x49, "Haylou PurFree BC01"
     PurFreeBudsOw01 = 110, // pid=0x4A, "Haylou PurFree Buds"
+    Generic = 0x0100,      // Platform-neutral Phon board (matches PHON_MODEL_ID_GENERIC)
     Unknown = 0xFFFF,
 };
 
@@ -129,6 +130,7 @@ struct DeviceProfile {
     std::vector<std::string> name_aliases;
     std::vector<EqPreset> supported_eq_presets;
     DeviceCapabilities capabilities{};
+    std::string phon_board_slug;
 };
 
 struct BleAdvertisementInfo {
@@ -170,7 +172,15 @@ public:
 
     // Builds sound-market deviceCode (e.g. "01_22") per g6.c#b
     [[nodiscard]] static std::string derive_device_code(const DeviceProfile& profile);
+
+    // Maps Phon-capable boards to their OTA release slug (e.g. "s40" -> phon-s40-<ver>.phonota);
+    // returns "" for stock-only Haylou models or unknown non-Phon boards.
+    [[nodiscard]] static const char* phon_board_slug_for_model(ModelId model) noexcept;
+    [[nodiscard]] static const char* phon_board_slug_for_name(const char* model_name) noexcept;
 };
+
+[[nodiscard]] const char* phon_board_slug_for_model(ModelId model) noexcept;
+[[nodiscard]] const char* phon_board_slug_for_name(const char* model_name) noexcept;
 
 } // namespace phon
 

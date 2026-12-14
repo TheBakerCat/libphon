@@ -663,6 +663,12 @@ Result<void> OpenHaylouClient::connect(
             impl_->profile = *found;
         } else if (const auto* by_pid = DeviceRegistry::find_by_pid(static_cast<uint16_t>(model_hint))) {
             impl_->profile = *by_pid;
+        } else {
+            impl_->profile = DeviceProfile{};
+            impl_->profile.model_id = model_hint;
+            impl_->profile.display_name = "Phon";
+            impl_->profile.enum_name = "GENERIC";
+            impl_->profile.project_name = "PHON";
         }
         prof = impl_->profile;
         ++impl_->session_epoch;
@@ -725,13 +731,19 @@ Result<void> OpenHaylouClient::connect(
     return Result<void>::success();
 }
 
+Result<void> OpenHaylouClient::connect_simulated_phon(bool auto_sync) {
+    return connect_simulated_s40(auto_sync);
+}
+
 Result<void> OpenHaylouClient::connect_simulated_s40(bool auto_sync) {
     return connect_simulated_model(ModelId::S40, auto_sync);
 }
 
 Result<void> OpenHaylouClient::connect_simulated_model(ModelId model, bool auto_sync) {
     const auto* prof = DeviceRegistry::find_by_model(model);
-    const ModelId resolved = prof ? prof->model_id : ModelId::S40;
+    const ModelId resolved = prof
+        ? prof->model_id
+        : ((model == ModelId::Generic) ? ModelId::Generic : ModelId::S40);
     set_transport(std::make_shared<SimulatedS40Transport>(resolved));
     return connect(kRedactedMacPlaceholder, resolved, auto_sync);
 }

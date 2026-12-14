@@ -14,7 +14,18 @@
 void link_c_api_tests() {}
 
 PHON_TEST(c99_ffi_full_lifecycle_and_callback_transport) {
-    PHON_CHECK(std::strlen(phon_version_string()) > 0);
+    PHON_CHECK(std::string(phon_version_string()) == "0.1.1");
+    PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_S40)) == "s40");
+    PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_S35)).empty());
+    PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_X1_2023)).empty());
+    PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_GENERIC)).empty());
+    PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_UNKNOWN)).empty());
+    PHON_CHECK(std::string(phon_model_ota_board_slug_for_name("Haylou S40")) == "s40");
+    PHON_CHECK(std::string(phon_model_ota_board_slug_for_name("Phon-S40")) == "s40");
+    PHON_CHECK(std::string(phon_model_ota_board_slug_for_name("Haylou S35 ANC")).empty());
+    PHON_CHECK(std::string(phon_model_ota_board_slug_for_name("Phon-Generic-BR28")) == "generic-br28");
+    PHON_CHECK(std::string(phon_model_ota_board_slug_for_name("generic-br28")) == "generic-br28");
+    PHON_CHECK(std::string(phon_model_ota_board_slug_for_name(nullptr)).empty());
     PHON_CHECK(phon_registry_count() >= 23u);
 
     phon_device_profile_t s40_prof{};
@@ -34,6 +45,11 @@ PHON_TEST(c99_ffi_full_lifecycle_and_callback_transport) {
     phon_s40_band_frequencies(freqs);
     PHON_CHECK(freqs[0] == 31u);
     PHON_CHECK(freqs[9] == 16000u);
+
+    uint16_t generic_freqs[PHON_EQ_BAND_COUNT]{};
+    phon_eq_band_frequencies(generic_freqs);
+    PHON_CHECK(generic_freqs[0] == 31u);
+    PHON_CHECK(generic_freqs[9] == 16000u);
 
     // Client + Simulated S40 via C99 API
     phon_transport_t* sim_tp = phon_transport_create_simulated_s40();
@@ -132,4 +148,30 @@ PHON_TEST(c99_ffi_full_lifecycle_and_callback_transport) {
     PHON_CHECK(x1_st.touch_sleep_mode_enabled);
     phon_openhaylou_client_destroy(x1_client);
     phon_transport_destroy(x1_sim);
+
+    // Generic Phon C API aliases
+    phon_eq_config_t generic_eq{};
+    phon_eq_config_init_neutral(&generic_eq);
+    PHON_CHECK(generic_eq.frequencies_hz[0] == 31u);
+    PHON_CHECK(std::string(generic_eq.name) == "Neutral");
+
+    phon_transport_t* phon_sim = phon_transport_create_simulated_phon();
+    PHON_REQUIRE(phon_sim != nullptr);
+    phon_openhaylou_client_t* phon_client = phon_openhaylou_client_create(phon_sim);
+    PHON_REQUIRE(phon_client != nullptr);
+    PHON_REQUIRE(phon_openhaylou_client_connect(phon_client, PHON_REDACTED_MAC, PHON_MODEL_S40, true) == PHON_OK);
+    phon_simulated_set_batteries(phon_sim, 66, 66, 66, 90);
+    PHON_CHECK(phon_openhaylou_client_refresh_battery(phon_client) == PHON_OK);
+    phon_openhaylou_state_t phon_st{};
+    PHON_REQUIRE(phon_openhaylou_client_get_state(phon_client, &phon_st) == PHON_OK);
+    PHON_CHECK(phon_st.single_battery_pct == 66);
+    phon_simulated_press_anc_button(phon_sim);
+    phon_openhaylou_client_destroy(phon_client);
+    phon_transport_destroy(phon_sim);
+
+    phon_openhaylou_client_t* one_shot_phon = phon_openhaylou_client_create(nullptr);
+    PHON_REQUIRE(one_shot_phon != nullptr);
+    PHON_REQUIRE(phon_openhaylou_client_connect_simulated_phon(one_shot_phon, true) == PHON_OK);
+    PHON_CHECK(phon_openhaylou_client_is_connected(one_shot_phon));
+    phon_openhaylou_client_destroy(one_shot_phon);
 }

@@ -56,7 +56,8 @@ public:
         ModelId model_hint = ModelId::S40,
         bool auto_sync = true);
 
-    // One-call connection to built-in SimulatedOpenHaylouTransport for live UI/testing without physical hardware
+    // One-call connection to built-in SimulatedOpenHaylouTransport / SimulatedPhonTransport for live UI/testing
+    [[nodiscard]] Result<void> connect_simulated_phon(bool auto_sync = true);
     [[nodiscard]] Result<void> connect_simulated_s40(bool auto_sync = true);
     [[nodiscard]] Result<void> connect_simulated_model(ModelId model, bool auto_sync = true);
     [[nodiscard]] Result<void> connect_simulated_pid(uint16_t pid, bool auto_sync = true);

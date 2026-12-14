@@ -429,8 +429,20 @@ void fill_c_fit_calib_result(const phon::PhonFitCalibResult& src,
 
 extern "C" {
 
+#ifndef PHON_VERSION_STRING
+#define PHON_VERSION_STRING "0.1.1"
+#endif
+
 const char* phon_version_string(void) {
-    return "0.1.0";
+    return PHON_VERSION_STRING;
+}
+
+const char* phon_model_ota_board_slug(phon_model_id_t model) {
+    return phon::phon_board_slug_for_model(static_cast<phon::ModelId>(model));
+}
+
+const char* phon_model_ota_board_slug_for_name(const char* model_name) {
+    return phon::phon_board_slug_for_name(model_name);
 }
 
 const char* phon_error_string(int32_t error_code) {
@@ -454,6 +466,10 @@ const char* phon_error_string(int32_t error_code) {
     return "Unknown error";
 }
 
+void phon_eq_band_frequencies(uint16_t out_hz[PHON_EQ_BAND_COUNT]) {
+    phon_s40_band_frequencies(out_hz);
+}
+
 void phon_s40_band_frequencies(uint16_t out_hz[PHON_EQ_BAND_COUNT]) {
     if (!out_hz) {
         return;
@@ -461,6 +477,10 @@ void phon_s40_band_frequencies(uint16_t out_hz[PHON_EQ_BAND_COUNT]) {
     for (size_t i = 0; i < PHON_EQ_BAND_COUNT; ++i) {
         out_hz[i] = phon::kS40EqBandFrequenciesHz[i];
     }
+}
+
+void phon_eq_config_init_neutral(phon_eq_config_t* out_cfg) {
+    phon_eq_config_init_s40_neutral(out_cfg);
 }
 
 void phon_eq_config_init_s40_neutral(phon_eq_config_t* out_cfg) {
@@ -595,6 +615,10 @@ int32_t phon_parse_advertisement(
     out_info->has_manufacturer_beacon = info.has_manufacturer_beacon;
     out_info->firmware_flavor = static_cast<uint8_t>(info.flavor);
     return PHON_OK;
+}
+
+phon_transport_t* phon_transport_create_simulated_phon(void) {
+    return phon_transport_create_simulated_s40();
 }
 
 phon_transport_t* phon_transport_create_simulated_s40(void) {
@@ -1349,10 +1373,23 @@ void phon_transport_deliver_state(phon_transport_t* transport, uint8_t channel, 
         reason ? std::string_view(reason) : std::string_view{});
 }
 
+void phon_simulated_press_anc_button(phon_transport_t* sim_transport) {
+    phon_simulated_s40_press_anc_button(sim_transport);
+}
+
 void phon_simulated_s40_press_anc_button(phon_transport_t* sim_transport) {
     if (sim_transport && sim_transport->sim_ptr) {
         sim_transport->sim_ptr->simulate_hardware_anc_button_cycle();
     }
+}
+
+void phon_simulated_set_batteries(
+    phon_transport_t* sim_transport,
+    uint8_t single_pct,
+    uint8_t left_pct,
+    uint8_t right_pct,
+    uint8_t case_pct) {
+    phon_simulated_s40_set_batteries(sim_transport, single_pct, left_pct, right_pct, case_pct);
 }
 
 void phon_simulated_s40_set_batteries(
@@ -1420,6 +1457,10 @@ int32_t phon_openhaylou_client_connect(
     const std::string_view addr = device_address ? std::string_view(device_address) : phon::kRedactedMacPlaceholder;
     auto r = client->impl.connect(addr, static_cast<phon::ModelId>(model_hint), auto_sync);
     return client->record(r.error);
+}
+
+int32_t phon_openhaylou_client_connect_simulated_phon(phon_openhaylou_client_t* client, bool auto_sync) {
+    return phon_openhaylou_client_connect_simulated_s40(client, auto_sync);
 }
 
 int32_t phon_openhaylou_client_connect_simulated_s40(phon_openhaylou_client_t* client, bool auto_sync) {

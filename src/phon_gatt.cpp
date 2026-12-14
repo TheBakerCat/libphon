@@ -568,9 +568,43 @@ Result<PhonFitCalibResult> decode_fit_calib_result(std::span<const uint8_t> data
     return Result<PhonFitCalibResult>::success(res);
 }
 
+bool contains_ascii_ci(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (std::tolower(static_cast<unsigned char>(haystack[i + j])) !=
+                std::tolower(static_cast<unsigned char>(needle[j]))) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::optional<ModelId> resolve_known_model(uint16_t raw_model_id, std::string_view local_name) noexcept {
     if (raw_model_id == PHON_BEACON_MODEL_S40) {
         return ModelId::S40;
+    }
+    // 0x0000 is PHON_BEACON_MODEL_GENERIC (must not collide with ModelId::S35 = 0).
+    if (raw_model_id == 0x0000u || raw_model_id == static_cast<uint16_t>(ModelId::Generic)) {
+        if (!local_name.empty()) {
+            if (const auto* by_name = DeviceRegistry::identify_device(std::nullopt, local_name)) {
+                return by_name->model_id;
+            }
+            if (contains_ascii_ci(local_name, "s40")) {
+                return ModelId::S40;
+            }
+        }
+        return (raw_model_id == static_cast<uint16_t>(ModelId::Generic))
+            ? std::optional<ModelId>(ModelId::Generic)
+            : std::nullopt;
     }
     if (const auto* by_model = DeviceRegistry::find_by_model(static_cast<ModelId>(raw_model_id))) {
         return by_model->model_id;
@@ -649,8 +683,23 @@ Result<PhonBeaconInfo> parse_phon_advertisement(
     if (has_phon_service_uuid) {
         PhonBeaconInfo info{};
         info.beacon_version = 1;
-        info.model_id = static_cast<uint16_t>(ModelId::S40);
-        info.matched_model = ModelId::S40;
+        std::optional<ModelId> resolved;
+        if (!local_name.empty()) {
+            if (const auto* by_name = DeviceRegistry::identify_device(std::nullopt, local_name)) {
+                resolved = by_name->model_id;
+            } else if (contains_ascii_ci(local_name, "s40")) {
+                resolved = ModelId::S40;
+            } else {
+                resolved = ModelId::Generic;
+            }
+        } else {
+            // Legacy ec817a1f compatibility when service-UUID-only scan carries no local_name
+            resolved = ModelId::S40;
+        }
+        info.model_id = static_cast<uint16_t>(*resolved);
+        info.matched_model = (*resolved == ModelId::Generic)
+            ? std::optional<ModelId>(ModelId::Generic)
+            : resolved;
         info.proto_version = 1;
         info.beacon_flags = PhonBeaconFlags::ConnectableReady;
         info.battery_percent = std::nullopt;
@@ -683,7 +732,7 @@ Result<PhonBeaconInfo> parse_phon_advertisement(
 
 PhonCapabilities default_phon_capabilities(ModelId model) noexcept {
     PhonCapabilities caps{};
-    caps.model_id = static_cast<uint16_t>(model == ModelId::Unknown ? ModelId::S40 : model);
+    caps.model_id = static_cast<uint16_t>(model == ModelId::Unknown ? ModelId::Generic : model);
     caps.hw_rev = 1;
     caps.max_peq_bands = 64;
     caps.factory_peq_bands = 10;
@@ -1871,8 +1920,8 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
             st_res.error.code, st_res.error.message, st_res.error.device_status);
     }
 
-    PhonCapabilities caps = default_phon_capabilities(ModelId::S40);
-    auto cap_res = get_capabilities(tmo, ModelId::S40, true);
+    PhonCapabilities caps = default_phon_capabilities(ModelId::Generic);
+    auto cap_res = get_capabilities(tmo, ModelId::Generic, true);
     if (cap_res.ok()) {
         caps = *cap_res.value;
     } else if (cap_res.error.code == ErrorCode::NotConnected) {
@@ -1959,6 +2008,22 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
         auto r = get_build_info(tmo);
         if (!r.ok() && disconnected_err(r.error)) {
             return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        }
+        if (r.ok() && caps.synthesized_fallback && !r.value->model_name.empty()) {
+            const char* slug = phon_board_slug_for_name(r.value->model_name.c_str());
+            if (std::strcmp(slug, "s40") == 0) {
+                std::lock_guard lock(state_->mutex);
+                auto it = state_->capabilities_cache.find(state_->device_address);
+                if (it != state_->capabilities_cache.end() && it->second.synthesized_fallback) {
+                    it->second.model_id = static_cast<uint16_t>(ModelId::S40);
+                }
+            } else if (const auto* prof = DeviceRegistry::identify_device(std::nullopt, r.value->model_name)) {
+                std::lock_guard lock(state_->mutex);
+                auto it = state_->capabilities_cache.find(state_->device_address);
+                if (it != state_->capabilities_cache.end() && it->second.synthesized_fallback) {
+                    it->second.model_id = static_cast<uint16_t>(prof->model_id);
+                }
+            }
         }
     }
 

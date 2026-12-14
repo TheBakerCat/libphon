@@ -129,6 +129,7 @@ private:
 };
 
 using SimulatedOpenHaylouTransport = SimulatedS40Transport;
+using SimulatedPhonTransport = SimulatedS40Transport;
 
 } // namespace phon
 

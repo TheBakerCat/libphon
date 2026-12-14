@@ -119,6 +119,7 @@ typedef enum phon_model_id {
     PHON_MODEL_GT7 = 108,
     PHON_MODEL_PURFREE_BC01 = 109,
     PHON_MODEL_PURFREE_BUDS_OW01 = 110,
+    PHON_MODEL_GENERIC = 0x0100,
     PHON_MODEL_UNKNOWN = 0xFFFF
 } phon_model_id_t;
 
@@ -646,7 +647,11 @@ typedef void (*phon_cached_read_fn)(void* user_data);
 
 const char* phon_version_string(void);
 const char* phon_error_string(int32_t error_code);
+const char* phon_model_ota_board_slug(phon_model_id_t model);
+const char* phon_model_ota_board_slug_for_name(const char* model_name);
+void phon_eq_band_frequencies(uint16_t out_hz[PHON_EQ_BAND_COUNT]);
 void phon_s40_band_frequencies(uint16_t out_hz[PHON_EQ_BAND_COUNT]);
+void phon_eq_config_init_neutral(phon_eq_config_t* out_cfg);
 void phon_eq_config_init_s40_neutral(phon_eq_config_t* out_cfg);
 
 size_t phon_registry_count(void);
@@ -672,6 +677,7 @@ int32_t phon_parse_advertisement(
  * Transport Lifecycle & Simulation
  * ========================================================================== */
 
+phon_transport_t* phon_transport_create_simulated_phon(void);
 phon_transport_t* phon_transport_create_simulated_s40(void);
 /* Creates a simulated Haylou device by PID (e.g. 0x22 S40, 0x25 Flowbuds N55, 0x12 W1 ANC, 0x13 PurFree Lite) */
 phon_transport_t* phon_transport_create_simulated_model(uint16_t pid);
@@ -806,7 +812,14 @@ void phon_transport_deliver_rx(phon_transport_t* transport, uint8_t channel, con
 void phon_transport_deliver_state(phon_transport_t* transport, uint8_t channel, bool connected, const char* reason);
 
 /* Simulated hardware triggers for live interactive testing */
+void phon_simulated_press_anc_button(phon_transport_t* sim_transport);
 void phon_simulated_s40_press_anc_button(phon_transport_t* sim_transport);
+void phon_simulated_set_batteries(
+    phon_transport_t* sim_transport,
+    uint8_t single_pct,
+    uint8_t left_pct,
+    uint8_t right_pct,
+    uint8_t case_pct);
 void phon_simulated_s40_set_batteries(
     phon_transport_t* sim_transport,
     uint8_t single_pct,
@@ -831,6 +844,7 @@ int32_t phon_openhaylou_client_connect(
     uint16_t model_hint,
     bool auto_sync);
 
+int32_t phon_openhaylou_client_connect_simulated_phon(phon_openhaylou_client_t* client, bool auto_sync);
 int32_t phon_openhaylou_client_connect_simulated_s40(phon_openhaylou_client_t* client, bool auto_sync);
 int32_t phon_openhaylou_client_connect_simulated_model(phon_openhaylou_client_t* client, uint16_t model_id, bool auto_sync);
 int32_t phon_openhaylou_client_connect_simulated_pid(phon_openhaylou_client_t* client, uint16_t pid, bool auto_sync);

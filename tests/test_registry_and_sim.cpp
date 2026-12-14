@@ -68,6 +68,12 @@ PHON_TEST(multi_model_registry_and_ble_discovery) {
     PHON_CHECK(p22->capabilities.supports_jieli_ufw_ota);
     PHON_CHECK(DeviceRegistry::derive_project_no(*p22, "V1.0.3.0.0.0.0.0.0.0") == "S4001");
     PHON_CHECK(DeviceRegistry::derive_device_code(*p22) == "01_22");
+    PHON_CHECK(p22->phon_board_slug == "s40");
+    PHON_CHECK(p30->phon_board_slug.empty());
+    PHON_CHECK(std::string(phon_board_slug_for_model(ModelId::S40)) == "s40");
+    PHON_CHECK(std::string(phon_board_slug_for_model(ModelId::S35)).empty());
+    PHON_CHECK(std::string(phon_board_slug_for_name("Phon-Generic-BR28")) == "generic-br28");
+    PHON_CHECK(std::string(phon_board_slug_for_name("Haylou S30 Pro")).empty());
 
     // T021 fallback UUID check
     const auto* t021 = DeviceRegistry::find_by_pid(0x25);
@@ -296,4 +302,9 @@ PHON_TEST(stock_anc_busy_and_swallowed_switch_recovery_and_phon_name_guard) {
     PHON_REQUIRE(no09_client.set_anc_mode(AncMode::Transparency).ok());
     PHON_CHECK(no09_get_run_calls == 1); // Zero extra 0x09 queries!
     PHON_CHECK(no09_client.state().anc_mode == AncMode::Transparency);
+
+    // 5. Generic SimulatedPhonTransport + CustomEqConfig::neutral() alias smoke
+    auto generic_sim = std::make_shared<SimulatedPhonTransport>(ModelId::Generic);
+    PHON_CHECK(generic_sim->simulated_model() == ModelId::Generic);
+    PHON_CHECK(CustomEqConfig::neutral().bands[0].frequency_hz == 31u);
 }

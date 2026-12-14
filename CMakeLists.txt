@@ -70,6 +70,11 @@ target_include_directories(phon_core
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
+target_compile_definitions(phon_core
+    PRIVATE
+        PHON_VERSION_STRING="${PROJECT_VERSION}"
+)
+
 if(MSVC)
     target_compile_options(phon_core PRIVATE /W4)
 else()

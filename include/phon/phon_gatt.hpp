@@ -45,7 +45,7 @@ struct PhonBeaconFlags {
 
 struct PhonBeaconInfo {
     uint8_t beacon_version = 1;
-    uint16_t model_id = static_cast<uint16_t>(ModelId::S40);
+    uint16_t model_id = static_cast<uint16_t>(ModelId::Generic);
     std::optional<ModelId> matched_model;
     uint8_t proto_version = 1;
     uint8_t beacon_flags = 0;
@@ -129,7 +129,7 @@ struct PhonFeatureFlags {
 };
 
 struct PhonCapabilities {
-    uint16_t model_id = static_cast<uint16_t>(ModelId::S40);
+    uint16_t model_id = static_cast<uint16_t>(ModelId::Generic);
     uint8_t hw_rev = 1;
     uint8_t max_peq_bands = 64;
     uint8_t factory_peq_bands = 10;
@@ -726,7 +726,7 @@ using PhonSnapshotCallback = std::function<void(const PhonSessionSnapshot&)>;
     std::span<const std::string_view> advertised_service_uuids,
     std::string_view local_name = {});
 
-[[nodiscard]] PhonCapabilities default_phon_capabilities(ModelId model = ModelId::S40) noexcept;
+[[nodiscard]] PhonCapabilities default_phon_capabilities(ModelId model = ModelId::Generic) noexcept;
 
 [[nodiscard]] Result<PhonSmartAncTelemetry> decode_smart_anc_telemetry(std::span<const uint8_t> payload);
 [[nodiscard]] Result<PhonMultipointState> decode_multipoint_state(std::span<const uint8_t> payload);
@@ -794,7 +794,7 @@ public:
     [[nodiscard]] Result<PhonDeviceState> get_device_state(uint32_t timeout_ms = 3000);
     [[nodiscard]] Result<PhonCapabilities> get_capabilities(
         uint32_t timeout_ms = 3000,
-        ModelId fallback_model = ModelId::S40,
+        ModelId fallback_model = ModelId::Generic,
         bool force_refresh = false);
     [[nodiscard]] std::optional<PhonCapabilities> cached_capabilities(std::string_view device_address = {}) const;
     void clear_cached_capabilities();

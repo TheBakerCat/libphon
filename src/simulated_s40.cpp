@@ -150,6 +150,18 @@ struct SimulatedS40Transport::Impl {
         : model(target_model) {
         if (const auto* found = DeviceRegistry::find_by_model(target_model)) {
             profile = *found;
+        } else if (target_model == ModelId::Generic) {
+            if (const auto* s40 = DeviceRegistry::find_by_model(ModelId::S40)) {
+                profile = *s40;
+            }
+            profile.model_id = ModelId::Generic;
+            profile.pid = 0;
+            profile.ble_pid = 0;
+            profile.enum_name = "GENERIC";
+            profile.display_name = "Phon";
+            profile.project_name = "PHON";
+            profile.phon_board_slug = "generic";
+            model = ModelId::Generic;
         } else if (const auto* s40 = DeviceRegistry::find_by_model(ModelId::S40)) {
             profile = *s40;
             model = ModelId::S40;

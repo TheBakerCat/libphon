@@ -41,6 +41,7 @@ enum class FirmwareFlavor : uint8_t {
 inline constexpr std::array<uint16_t, 10> kS40EqBandFrequenciesHz = {
     31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
 };
+inline constexpr std::array<uint16_t, 10> kStandardEqBandFrequenciesHz = kS40EqBandFrequenciesHz;
 
 enum class ErrorCode : int32_t {
     Ok = 0,
@@ -206,6 +207,7 @@ struct CustomEqConfig {
     std::array<EqBand, 10> bands{};
 
     static CustomEqConfig neutral_s40();
+    static CustomEqConfig neutral() { return neutral_s40(); }
 };
 
 // Wire values for SetDeviceInfoAttr 0x0A/0x10 & RunInfo ordinal 0x12

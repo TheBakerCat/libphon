@@ -321,6 +321,26 @@ PHON_TEST(phon_beacon_capabilities_and_cache) {
     PHON_CHECK(!parsed_unk.value->battery_percent.has_value());
     PHON_CHECK(parsed_unk.value->has_service_uuid && parsed_unk.value->has_manufacturer_beacon);
 
+    // 3b. Generic Phon beacon (0x0000) & generic service-UUID-only name do NOT falsely resolve to S35 or S40
+    const std::array<uint8_t, 9> generic_beacon = {
+        0x01,       // beacon_version = 1
+        0x00, 0x00, // PHON_BEACON_MODEL_GENERIC (0x0000)
+        0x01,       // proto_version = 1
+        0x01,       // flags: CONNECTABLE_READY
+        88,         // battery = 88%
+        0x00, 0x00,
+        0x00
+    };
+    auto parsed_generic = parse_phon_advertisement(generic_beacon, true, "Phon-Generic-BR28");
+    PHON_REQUIRE(parsed_generic.ok());
+    PHON_CHECK(!parsed_generic.value->matched_model.has_value());
+    PHON_CHECK(parsed_generic.value->battery_percent == 88);
+
+    auto svc_generic = parse_phon_advertisement({}, uuids, "Phon-Generic-BR28");
+    PHON_REQUIRE(svc_generic.ok());
+    PHON_CHECK(svc_generic.value->model_id == static_cast<uint16_t>(ModelId::Generic));
+    PHON_CHECK(svc_generic.value->matched_model == ModelId::Generic);
+
     // 4. Reject unrelated advertisement
     PHON_CHECK(!parse_phon_advertisement({}, false, "Other").ok());
 
@@ -1583,4 +1603,16 @@ PHON_TEST(phon_build_info_bank_switch_logs_and_multislot_crash) {
 
     phon_gatt_client_destroy(c_client);
     phon_transport_destroy(c_sim);
+
+    // Generic Phon board hydration preserves ModelId::Generic (does not label as Haylou S40)
+    auto gen_sim = std::make_shared<SimulatedPhonTransport>(ModelId::Generic);
+    PhonGattClient gen_client(gen_sim);
+    PHON_REQUIRE(gen_client.connect("PHON_GENERIC_SIM").ok());
+    auto gen_snap = gen_client.hydrate_full_session(2000u);
+    PHON_REQUIRE(gen_snap.ok());
+    PHON_REQUIRE(gen_snap.value->has_build_info);
+    PHON_CHECK(gen_snap.value->build_info.model_name == "Phon");
+    auto gen_caps = gen_client.cached_capabilities("PHON_GENERIC_SIM");
+    PHON_REQUIRE(gen_caps.has_value());
+    PHON_CHECK(gen_caps->model_id == static_cast<uint16_t>(ModelId::Generic));
 }
