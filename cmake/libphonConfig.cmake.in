@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(phon-proto CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/libphonTargets.cmake")
+
+check_required_components(libphon)
