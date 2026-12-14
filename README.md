@@ -1,42 +1,48 @@
 # libphon
 
-Cross-platform **C++20 / C11** core SDK for **Phon** custom headphone firmware and **OpenHaylou** stock Bluetooth audio devices.
+[![build](https://img.shields.io/github/actions/workflow/status/thebakercat/libphon/ci.yml?style=flat-square&label=build)](https://github.com/TheBakerCat/libphon/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/thebakercat/libphon?style=flat-square&color=555)](https://github.com/TheBakerCat/libphon/releases)
+[![license](https://img.shields.io/badge/license-BSD--3--Clause-555?style=flat-square)](LICENSE)
+![Telegram](https://telegram-badge.vercel.app/api/telegram-badge?channelId=@thebakerc_at&style=flat-square)
 
-## Features
+> [!NOTE]
+> Most of this codebase was written with AI. If you find this unacceptable and are experiencing butthurt, feel free to leave this repository and write your own absolutely true implementation.
 
-- **Phon BLE GATT v1 (`phon::PhonGattClient` / `phon_gatt_*`)**:
-  - Uses [`phon-proto`](deps/phon-proto) wire contracts directly (`"PH"` v1 frames, CRC-16/CCITT-FALSE, 28 opcodes, 9 telemetry events).
-  - Smart ANC (Quiet Room, Wind, Hood, Anti-Shock, Hum Notch, Speak-to-Chat, Transparency Profiles, Fit Calibration).
-  - 64-band Pro PEQ Studio (`0x14` fast delta + latest-wins conflated transmitter, AutoEQ `.txt`/JSON parser, RBJ curve & auto-preamp evaluator).
-  - Live Psychoacoustics (`0x15`: Fletcher-Munson, BS2B + M/S stereo width, Tube Warmth + Psycho-Bass).
-  - 48 kHz Partitioned Stereo Convolver (`0x16`: `.wav` / `.irs` resampling & upload).
-  - Extended Peripherals (`0x20`), Dual-Mode Multipoint (`0x25`), Fast/Swift Pair (`0x26`), Find-My Siren & Beacons (`0x27`), `.phonota` Dual-Bank OTA (`0x30`..`0x34`), and `PHON` Crash Store decoder (`0x35`).
-- **OpenHaylou Stock Device Support (`phon::OpenHaylouClient` / `phon_openhaylou_*`)**:
-  - `DeviceRegistry` covering 37 Haylou models (`"Haylou S40"`, `"Haylou W1"`, etc.) via PID & advertised BLE name.
-  - Classic `AA BB CC ... DD EE FF` control protocol, 10-band custom EQ, JieLi `.ufw` deep verifier, and RCSP OTA with SAFER+-128 authentication.
-- **Built-in Simulator & Dual Packaging**:
-  - `SimulatedS40Transport` and `cphon_sim_peer_*` byte-stream harness for offline & UI testing.
-  - Native **CMake** (`phon::core` / `libphon::phon`) and **Swift Package Manager** (`CPhon` umbrella module) support.
+Cross-platform client library for [phon-fw](https://github.com/TheBakerCat/phon-fw) devices and stock Haylou Bluetooth audio hardware.
 
-## Building & Testing
+## What it provides
 
-### CMake + CTest
+- Phon BLE GATT client (`phon::PhonGattClient` / `phon_gatt_*`): device state, PEQ/AutoEQ, convolver and psychoacoustics, Smart ANC, LE Audio / Auracast / multipoint, logs & crash dumps, bank switching, and signed `.phonota` OTA.
+- Stock Haylou client (`phon::OpenHaylouClient` / `phon_openhaylou_*`): model registry, ANC/EQ/touch controls, and JieLi `.ufw` verification & RCSP OTA.
+- Built-in simulated peer transport for offline and UI testing.
+- CMake (`phon::core`) and Swift Package Manager (`CPhon`) packaging.
 
-```sh
+## Build & test
+
+CMake:
+
+```bash
+git clone --recursive https://github.com/TheBakerCat/libphon.git
+cd libphon
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPHON_BUILD_TESTS=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-cmake --install build --prefix build/install
 ```
 
-Optional: set `PHON_TEST_UFW_DIR` to run additional read-only verification against local stock `.ufw` images.
+Optional: set `PHON_TEST_UFW_DIR` to run extra verification against local stock `.ufw` files.
 
-### Swift Package Manager
+Swift Package Manager:
 
-```sh
+```bash
 swift build
 ```
 
+## Related projects
+
+- Wire protocol: [phon-proto](https://github.com/TheBakerCat/phon-proto)
+- Firmware: [phon-fw](https://github.com/TheBakerCat/phon-fw)
+- Apps: [Android](https://github.com/TheBakerCat/openhaylou-android) · [iOS / macOS](https://github.com/TheBakerCat/openhaylou-ios) · [Desktop](https://github.com/TheBakerCat/openhaylou-desktop)
+
 ## License
 
-Licensed under the **3-Clause BSD License** (`BSD-3-Clause`). See [`LICENSE`](LICENSE).
+BSD-3-Clause. See [`LICENSE`](LICENSE).
