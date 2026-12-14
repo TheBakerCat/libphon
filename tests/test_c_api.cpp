@@ -14,7 +14,7 @@
 void link_c_api_tests() {}
 
 PHON_TEST(c99_ffi_full_lifecycle_and_callback_transport) {
-    PHON_CHECK(std::string(phon_version_string()) == "0.1.1");
+    PHON_CHECK(std::string(phon_version_string()) == "0.1.2");
     PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_S40)) == "s40");
     PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_S35)).empty());
     PHON_CHECK(std::string(phon_model_ota_board_slug(PHON_MODEL_X1_2023)).empty());
