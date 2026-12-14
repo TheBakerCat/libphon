@@ -3,7 +3,7 @@
 [![build](https://img.shields.io/github/actions/workflow/status/thebakercat/libphon/ci.yml?style=flat-square&label=build)](https://github.com/TheBakerCat/libphon/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/thebakercat/libphon?style=flat-square&color=555)](https://github.com/TheBakerCat/libphon/releases)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-555?style=flat-square)](LICENSE)
-![Telegram](https://telegram-badge.vercel.app/api/telegram-badge?channelId=@thebakerc_at&style=flat-square)
+[![Telegram](https://telegram-badge.vercel.app/api/telegram-badge?channelId=@thebakerc_at&style=flat-square)](https://t.me/thebakerc_at)
 
 > [!NOTE]
 > Most of this codebase was written with AI. If you find this unacceptable and are experiencing butthurt, feel free to leave this repository and write your own absolutely true implementation.
