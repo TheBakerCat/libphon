@@ -1,0 +1,3 @@
+[submodule "deps/phon-proto"]
+	path = deps/phon-proto
+	url = ../phon-proto.git
