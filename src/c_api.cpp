@@ -430,7 +430,7 @@ void fill_c_fit_calib_result(const phon::PhonFitCalibResult& src,
 extern "C" {
 
 #ifndef PHON_VERSION_STRING
-#define PHON_VERSION_STRING "0.1.2"
+#define PHON_VERSION_STRING "0.1.3"
 #endif
 
 const char* phon_version_string(void) {
