@@ -849,6 +849,8 @@ int32_t phon_openhaylou_client_connect_simulated_s40(phon_openhaylou_client_t* c
 int32_t phon_openhaylou_client_connect_simulated_model(phon_openhaylou_client_t* client, uint16_t model_id, bool auto_sync);
 int32_t phon_openhaylou_client_connect_simulated_pid(phon_openhaylou_client_t* client, uint16_t pid, bool auto_sync);
 void phon_openhaylou_client_disconnect(phon_openhaylou_client_t* client);
+void phon_openhaylou_client_set_adapter_available(phon_openhaylou_client_t* client, bool available);
+bool phon_openhaylou_client_is_adapter_available(const phon_openhaylou_client_t* client);
 bool phon_openhaylou_client_is_connected(const phon_openhaylou_client_t* client);
 
 int32_t phon_openhaylou_client_get_state(const phon_openhaylou_client_t* client, phon_openhaylou_state_t* out_state);
@@ -944,6 +946,8 @@ typedef void (*phon_snapshot_fn)(
 void phon_reconnect_policy_defaults(phon_reconnect_policy_t* out);
 
 void phon_gatt_connect_async(phon_gatt_client_t* client, const char* address, bool auto_sync);
+void phon_gatt_client_set_adapter_available(phon_gatt_client_t* client, bool available);
+bool phon_gatt_client_is_adapter_available(const phon_gatt_client_t* client);
 uint8_t phon_gatt_connection_phase(const phon_gatt_client_t* client);
 void phon_gatt_set_snapshot_callback(phon_gatt_client_t* client,
                                         phon_snapshot_fn cb,

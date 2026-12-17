@@ -995,6 +995,7 @@ struct PhonGattClient::State {
     std::atomic<bool> convolver_upload_in_flight{false};
 
     bool connected = false;
+    bool adapter_available = true;
     PhonConnectionPhase connection_phase = PhonConnectionPhase::Disconnected;
     std::string device_address;
     std::string last_device_address;
@@ -1117,6 +1118,49 @@ struct PhonGattClient::State {
             flush_cv.notify_all();
         }
         return was_superseded;
+    }
+
+    void reset_confirmed_state_locked() {
+        device_address.clear();
+        capabilities_cache.clear();
+        events.clear();
+        pending_sync = false;
+        pending_jobs.clear();
+        peq_conflated_pending = false;
+        peq_conflated_slot = PhonPeqDeltaRequest{};
+        peq_conflated_mutation_id = 0;
+        active_mutations.clear();
+        last_mutation_rolled_back = false;
+        waiting_ota_window_ack = false;
+        target_ota_window_offset = 0;
+        ota_window_ack_seen = false;
+
+        has_confirmed_device_state = false;
+        confirmed_device_state = {};
+        has_confirmed_smart_anc = false;
+        confirmed_smart_anc = {};
+        has_confirmed_smart_anc_telem = false;
+        confirmed_smart_anc_telem = {};
+        has_confirmed_cue = false;
+        confirmed_cue = {};
+        has_confirmed_peq_studio = false;
+        confirmed_peq_studio = {};
+        has_confirmed_psycho = false;
+        confirmed_psycho = {};
+        has_confirmed_convolver = false;
+        confirmed_convolver = {};
+        has_confirmed_peripheral = false;
+        confirmed_peripheral = {};
+        has_confirmed_multipoint = false;
+        confirmed_multipoint = {};
+        has_confirmed_pairing_proto = false;
+        confirmed_pairing_proto = {};
+        has_confirmed_find_my = false;
+        confirmed_find_my = {};
+        has_confirmed_device_name = false;
+        confirmed_device_name.clear();
+        has_confirmed_build_info = false;
+        confirmed_build_info = {};
     }
 
     bool apply_event_locked(uint8_t event_id, std::span<const uint8_t> body) {
@@ -1379,17 +1423,10 @@ PhonGattClient::PhonGattClient(std::shared_ptr<ITransport> transport)
             const bool was_connected = state->connected;
             state->connected = false;
             ++state->epoch;
-            state->events.clear();
-            state->pending_sync = false;
-            state->pending_jobs.clear();
-            state->peq_conflated_pending = false;
-            state->peq_conflated_slot.bands.clear();
-            state->peq_conflated_mutation_id = 0;
-            state->active_mutations.clear();
-            state->waiting_ota_window_ack = false;
             state->ota_cancel_requested.store(true);
+            state->reset_confirmed_state_locked();
             const bool should_reconnect =
-                !state->shutdown && !state->user_disconnected &&
+                state->adapter_available && !state->shutdown && !state->user_disconnected &&
                 state->reconnect_policy.enabled && !state->last_device_address.empty();
             if (should_reconnect) {
                 state->connection_phase = PhonConnectionPhase::Reconnecting;
@@ -1472,13 +1509,19 @@ void PhonGattClient::worker_loop() {
             std::unique_lock lock(state_->mutex);
             state_->worker_cv.wait(lock, [&]() {
                 const bool mut_busy = state_->ota_in_flight.load() || state_->convolver_upload_in_flight.load();
-                return state_->shutdown || state_->pending_connect ||
-                       (!mut_busy && (state_->peq_conflated_pending || state_->pending_sync ||
-                                      !state_->pending_jobs.empty())) ||
-                       state_->reconnect_needed;
+                return state_->shutdown ||
+                       (state_->adapter_available &&
+                        (state_->pending_connect ||
+                         (!mut_busy && (state_->peq_conflated_pending || state_->pending_sync ||
+                                        !state_->pending_jobs.empty())) ||
+                         state_->reconnect_needed));
             });
             if (state_->shutdown) {
                 return;
+            }
+            if (!state_->adapter_available) {
+                state_->reconnect_needed = false;
+                continue;
             }
             if (state_->pending_connect) {
                 do_connect = true;
@@ -1515,14 +1558,14 @@ void PhonGattClient::worker_loop() {
                 state_->reconnect_immediate = false;
                 if (!immediate && backoff_ms > 0u) {
                     state_->worker_cv.wait_for(lock, std::chrono::milliseconds(backoff_ms), [&]() {
-                        return state_->shutdown || !state_->reconnect_needed ||
+                        return state_->shutdown || !state_->adapter_available || !state_->reconnect_needed ||
                                state_->reconnect_immediate || state_->pending_connect;
                     });
                 }
                 if (state_->shutdown) {
                     return;
                 }
-                if (!state_->reconnect_needed || state_->pending_connect) {
+                if (!state_->adapter_available || !state_->reconnect_needed || state_->pending_connect) {
                     continue;
                 }
                 const uint32_t max_attempts = state_->reconnect_policy.max_attempts;
@@ -1620,7 +1663,7 @@ void PhonGattClient::worker_loop() {
                 PhonSessionSnapshot snap;
                 {
                     std::lock_guard lock(state_->mutex);
-                    if (state_->shutdown || !state_->reconnect_needed) { continue; }
+                    if (state_->shutdown || !state_->adapter_available || !state_->reconnect_needed) { continue; }
                     state_->connection_phase = PhonConnectionPhase::Reconnecting;
                     ++state_->state_revision;
                     if (state_->snapshot_cb) {
@@ -1645,17 +1688,23 @@ void PhonGattClient::worker_loop() {
                 PhonSessionSnapshot snap;
                 {
                     std::lock_guard lock(state_->mutex);
-                    state_->last_error_code = r.error.code;
-                    state_->last_error_message = r.error.message;
-                    if (state_->reconnect_policy.max_attempts > 0u &&
-                        state_->reconnect_attempt >= state_->reconnect_policy.max_attempts) {
+                    if (state_->adapter_available && !state_->shutdown && !state_->user_disconnected &&
+                        state_->reconnect_policy.enabled) {
+                        state_->last_error_code = r.error.code;
+                        state_->last_error_message = r.error.message;
+                        if (state_->reconnect_policy.max_attempts > 0u &&
+                            state_->reconnect_attempt >= state_->reconnect_policy.max_attempts) {
+                            state_->reconnect_needed = false;
+                            state_->connection_phase = PhonConnectionPhase::Disconnected;
+                        }
+                        ++state_->state_revision;
+                        if (state_->snapshot_cb) {
+                            snap = state_->build_snapshot_locked();
+                            cb = state_->snapshot_cb;
+                        }
+                    } else if (!state_->adapter_available) {
                         state_->reconnect_needed = false;
                         state_->connection_phase = PhonConnectionPhase::Disconnected;
-                    }
-                    ++state_->state_revision;
-                    if (state_->snapshot_cb) {
-                        snap = state_->build_snapshot_locked();
-                        cb = state_->snapshot_cb;
                     }
                 }
                 if (cb) { cb(snap); }
@@ -1677,8 +1726,12 @@ Result<void> PhonGattClient::connect_internal(std::string_view device_address, b
         PhonSessionSnapshot snap;
         {
             std::lock_guard lock(state_->mutex);
+            if (!state_->adapter_available) {
+                return Result<void>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+            }
             if (state_->connected) { return Result<void>::failure(ErrorCode::InvalidArgument, "Already connected"); }
             epoch = ++state_->epoch;
+            state_->reset_confirmed_state_locked();
             state_->user_disconnected = false;
             state_->last_device_address = std::string(device_address);
             state_->connection_phase = from_reconnect
@@ -1719,7 +1772,7 @@ Result<void> PhonGattClient::connect_internal(std::string_view device_address, b
     PhonSessionSnapshot snap;
     {
         std::lock_guard lock(state_->mutex);
-        cancelled = state_->epoch != epoch || state_->shutdown || state_->user_disconnected;
+        cancelled = state_->epoch != epoch || state_->shutdown || state_->user_disconnected || !state_->adapter_available;
         if (!cancelled) {
             state_->connected = true;
             state_->connection_phase = PhonConnectionPhase::Connected;
@@ -1751,21 +1804,32 @@ void PhonGattClient::connect_async(std::string_view device_address, bool auto_sy
     {
         std::lock_guard lock(state_->mutex);
         if (state_->shutdown) { return; }
-        state_->user_disconnected = false;
-        state_->pending_connect = true;
-        state_->pending_connect_addr = std::string(device_address);
-        state_->last_device_address = state_->pending_connect_addr;
-        state_->pending_connect_auto_sync = auto_sync;
-        state_->reconnect_needed = false;
-        if (!state_->connected) {
-            state_->connection_phase = PhonConnectionPhase::Connecting;
+        if (!state_->adapter_available) {
+            state_->last_error_code = ErrorCode::NotConnected;
+            state_->last_error_message = "Bluetooth adapter is off";
+            state_->connection_phase = PhonConnectionPhase::Disconnected;
             ++state_->state_revision;
             if (state_->snapshot_cb) {
                 snap = state_->build_snapshot_locked();
                 cb = state_->snapshot_cb;
             }
+        } else {
+            state_->user_disconnected = false;
+            state_->pending_connect = true;
+            state_->pending_connect_addr = std::string(device_address);
+            state_->last_device_address = state_->pending_connect_addr;
+            state_->pending_connect_auto_sync = auto_sync;
+            state_->reconnect_needed = false;
+            if (!state_->connected) {
+                state_->connection_phase = PhonConnectionPhase::Connecting;
+                ++state_->state_revision;
+                if (state_->snapshot_cb) {
+                    snap = state_->build_snapshot_locked();
+                    cb = state_->snapshot_cb;
+                }
+            }
+            ensure_worker_started_locked();
         }
-        ensure_worker_started_locked();
     }
     state_->worker_cv.notify_all();
     if (cb) { cb(snap); }
@@ -1779,23 +1843,19 @@ void PhonGattClient::disconnect() {
     {
         std::lock_guard lock(state_->mutex);
         connected = state_->connected;
-        const bool was_active = connected || state_->connection_phase != PhonConnectionPhase::Disconnected;
+        const bool was_active = connected ||
+                                state_->connection_phase != PhonConnectionPhase::Disconnected ||
+                                state_->has_confirmed_device_state ||
+                                !state_->capabilities_cache.empty();
         state_->connected = false;
         state_->user_disconnected = true;
         state_->reconnect_needed = false;
         state_->pending_connect = false;
-        state_->pending_sync = false;
-        state_->pending_jobs.clear();
-        state_->peq_conflated_pending = false;
-        state_->peq_conflated_slot.bands.clear();
-        state_->peq_conflated_mutation_id = 0;
-        state_->active_mutations.clear();
-        state_->waiting_ota_window_ack = false;
         state_->ota_cancel_requested.store(true);
         state_->connection_phase = PhonConnectionPhase::Disconnected;
         state_->reconnect_attempt = 0;
         ++state_->epoch;
-        state_->events.clear();
+        state_->reset_confirmed_state_locked();
         if (was_active) {
             ++state_->state_revision;
             if (state_->snapshot_cb) {
@@ -1817,6 +1877,69 @@ void PhonGattClient::disconnect() {
     if (emit && cb) {
         cb(snap);
     }
+}
+
+void PhonGattClient::set_adapter_available(bool available) {
+    if (available) {
+        {
+            std::lock_guard lock(state_->mutex);
+            state_->adapter_available = true;
+        }
+        state_->worker_cv.notify_all();
+        return;
+    }
+
+    bool connected = false;
+    PhonSnapshotCallback cb;
+    PhonSessionSnapshot snap;
+    bool emit = false;
+    {
+        std::lock_guard lock(state_->mutex);
+        const bool was_active = state_->adapter_available ||
+                                state_->connected ||
+                                state_->connection_phase != PhonConnectionPhase::Disconnected ||
+                                state_->reconnect_needed ||
+                                state_->pending_connect ||
+                                state_->has_confirmed_device_state;
+        connected = state_->connected;
+        state_->adapter_available = false;
+        state_->connected = false;
+        state_->reconnect_needed = false;
+        state_->reconnect_immediate = false;
+        state_->reconnect_attempt = 0;
+        state_->pending_connect = false;
+        state_->ota_cancel_requested.store(true);
+        state_->connection_phase = PhonConnectionPhase::Disconnected;
+        state_->last_error_code = ErrorCode::NotConnected;
+        state_->last_error_message = "Bluetooth adapter is off";
+        ++state_->epoch;
+        state_->reset_confirmed_state_locked();
+        if (was_active) {
+            ++state_->state_revision;
+            if (state_->snapshot_cb) {
+                snap = state_->build_snapshot_locked();
+                cb = state_->snapshot_cb;
+                emit = true;
+            }
+        }
+    }
+    state_->response_ready.notify_all();
+    state_->worker_cv.notify_all();
+    state_->flush_cv.notify_all();
+    if (connected && transport_) {
+        if (transport_->is_connected(kOtaChannel)) {
+            transport_->disconnect(kOtaChannel);
+        }
+        transport_->disconnect(kChannel);
+    }
+    if (emit && cb) {
+        cb(snap);
+    }
+}
+
+bool PhonGattClient::adapter_available() const {
+    std::lock_guard lock(state_->mutex);
+    return state_->adapter_available;
 }
 
 bool PhonGattClient::is_connected() const {
@@ -1872,7 +1995,7 @@ void PhonGattClient::trigger_reconnect() {
     PhonSessionSnapshot snap;
     {
         std::lock_guard lock(state_->mutex);
-        if (state_->shutdown || state_->connected || state_->last_device_address.empty()) {
+        if (state_->shutdown || !state_->adapter_available || state_->connected || state_->last_device_address.empty()) {
             return;
         }
         state_->user_disconnected = false;
@@ -1914,29 +2037,97 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
     const uint32_t tmo = (timeout_ms == 0u) ? 3000u : timeout_ms;
     std::lock_guard request_lock(state_->request_mutex);
 
-    auto st_res = get_device_state(tmo);
+    uint64_t session_epoch = 0;
+    {
+        std::lock_guard lock(state_->mutex);
+        if (!state_->adapter_available) {
+            return Result<PhonSessionSnapshot>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+        }
+        if (!state_->connected) {
+            return Result<PhonSessionSnapshot>::failure(ErrorCode::NotConnected, "Phon BLE disconnected");
+        }
+        session_epoch = state_->epoch;
+    }
+
+    auto still_valid_session = [&]() -> Result<void> {
+        std::lock_guard lock(state_->mutex);
+        if (!state_->adapter_available) {
+            return Result<void>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+        }
+        if (!state_->connected || state_->epoch != session_epoch) {
+            return Result<void>::failure(ErrorCode::NotConnected, "Phon BLE disconnected");
+        }
+        return Result<void>::success();
+    };
+
+    auto fail_hydration = [&](const Error& err) -> Result<PhonSessionSnapshot> {
+        {
+            std::lock_guard lock(state_->mutex);
+            if (state_->epoch == session_epoch) {
+                state_->last_error_code = err.code;
+                state_->last_error_message = err.message;
+            }
+        }
+        return Result<PhonSessionSnapshot>::failure(err.code, err.message, err.device_status);
+    };
+
+    auto run_required = [&](auto&& fn) {
+        auto res = fn();
+        if (!res.ok() && res.error.code == ErrorCode::Timeout) {
+            if (auto valid = still_valid_session(); valid.ok()) {
+                res = fn();
+            } else {
+                res.error = valid.error;
+            }
+        }
+        return res;
+    };
+
+    auto st_res = run_required([&]() { return get_device_state(tmo); });
     if (!st_res.ok()) {
-        return Result<PhonSessionSnapshot>::failure(
-            st_res.error.code, st_res.error.message, st_res.error.device_status);
+        return fail_hydration(st_res.error);
     }
 
-    PhonCapabilities caps = default_phon_capabilities(ModelId::Generic);
-    auto cap_res = get_capabilities(tmo, ModelId::Generic, true);
-    if (cap_res.ok()) {
-        caps = *cap_res.value;
-    } else if (cap_res.error.code == ErrorCode::NotConnected) {
-        return Result<PhonSessionSnapshot>::failure(
-            cap_res.error.code, cap_res.error.message, cap_res.error.device_status);
+    auto cap_res = run_required([&]() { return get_capabilities(tmo, ModelId::Generic, true); });
+    if (!cap_res.ok()) {
+        return fail_hydration(cap_res.error);
     }
+    const PhonCapabilities caps = *cap_res.value;
 
-    auto disconnected_err = [](const Error& err) {
-        return err.code == ErrorCode::NotConnected;
+    uint32_t consecutive_optional_timeouts = 0;
+    std::optional<Error> optional_abort_err;
+    auto run_optional = [&](auto&& fn) -> bool {
+        if (auto valid = still_valid_session(); !valid.ok()) {
+            optional_abort_err = valid.error;
+            return false;
+        }
+        auto r = fn();
+        if (r.ok()) {
+            consecutive_optional_timeouts = 0;
+            return true;
+        }
+        if (r.error.code == ErrorCode::NotConnected || r.error.code == ErrorCode::TransportError) {
+            optional_abort_err = r.error;
+            return false;
+        }
+        if (r.error.code == ErrorCode::Timeout) {
+            if (++consecutive_optional_timeouts >= 2u) {
+                optional_abort_err = Error{
+                    ErrorCode::Timeout,
+                    r.error.device_status,
+                    "Hydration aborted after consecutive optional read timeouts: " + r.error.message
+                };
+                return false;
+            }
+            return true;
+        }
+        consecutive_optional_timeouts = 0;
+        return true;
     };
 
     if (caps.has_feature(PhonFeatureFlags::CustomCues)) {
-        auto r = get_cue_config(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_cue_config(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::QuietRoomAnc) ||
@@ -1945,79 +2136,72 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
         caps.has_feature(PhonFeatureFlags::HumNotchTracker) ||
         caps.has_feature(PhonFeatureFlags::SpeakToChat) ||
         caps.has_feature(PhonFeatureFlags::TransparencyProfiles)) {
-        auto r1 = get_smart_anc_config(tmo);
-        if (!r1.ok() && disconnected_err(r1.error)) {
-            return Result<PhonSessionSnapshot>::failure(r1.error.code, r1.error.message, r1.error.device_status);
+        if (!run_optional([&]() { return get_smart_anc_config(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
-        auto r2 = get_smart_anc_telemetry(tmo);
-        if (!r2.ok() && disconnected_err(r2.error)) {
-            return Result<PhonSessionSnapshot>::failure(r2.error.code, r2.error.message, r2.error.device_status);
+        if (!run_optional([&]() { return get_smart_anc_telemetry(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::PeqStudioFastDelta)) {
-        auto r = get_peq_studio_state(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_peq_studio_state(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::Psychoacoustics)) {
-        auto r = get_psychoacoustics_config(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_psychoacoustics_config(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::Convolver48k)) {
-        auto r = get_convolver_status(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_convolver_status(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::TouchPalmAndDualLed) ||
         caps.has_feature(PhonFeatureFlags::SmartSleepP11) ||
         caps.has_feature(PhonFeatureFlags::ImuGestures)) {
-        auto r = get_peripheral_config(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_peripheral_config(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::Multipoint)) {
-        auto r = get_multipoint_state(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_multipoint_state(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::FastSwiftPair)) {
-        auto r = get_pairing_proto_config(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_pairing_proto_config(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::FindMyBeacons)) {
-        auto r = get_find_my_state(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_find_my_state(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     if (caps.has_feature(PhonFeatureFlags::DeviceRename)) {
-        auto r = get_device_name(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        if (!run_optional([&]() { return get_device_name(tmo); })) {
+            return fail_hydration(*optional_abort_err);
         }
     }
     {
-        auto r = get_build_info(tmo);
-        if (!r.ok() && disconnected_err(r.error)) {
-            return Result<PhonSessionSnapshot>::failure(r.error.code, r.error.message, r.error.device_status);
+        Result<PhonBuildInfo> build_res = Result<PhonBuildInfo>::failure(ErrorCode::Ok, {});
+        if (!run_optional([&]() {
+                build_res = get_build_info(tmo);
+                return build_res;
+            })) {
+            return fail_hydration(*optional_abort_err);
         }
-        if (r.ok() && caps.synthesized_fallback && !r.value->model_name.empty()) {
-            const char* slug = phon_board_slug_for_name(r.value->model_name.c_str());
+        if (build_res.ok() && caps.synthesized_fallback && !build_res.value->model_name.empty()) {
+            const char* slug = phon_board_slug_for_name(build_res.value->model_name.c_str());
             if (std::strcmp(slug, "s40") == 0) {
                 std::lock_guard lock(state_->mutex);
                 auto it = state_->capabilities_cache.find(state_->device_address);
                 if (it != state_->capabilities_cache.end() && it->second.synthesized_fallback) {
                     it->second.model_id = static_cast<uint16_t>(ModelId::S40);
                 }
-            } else if (const auto* prof = DeviceRegistry::identify_device(std::nullopt, r.value->model_name)) {
+            } else if (const auto* prof = DeviceRegistry::identify_device(std::nullopt, build_res.value->model_name)) {
                 std::lock_guard lock(state_->mutex);
                 auto it = state_->capabilities_cache.find(state_->device_address);
                 if (it != state_->capabilities_cache.end() && it->second.synthesized_fallback) {
@@ -2031,6 +2215,14 @@ Result<PhonSessionSnapshot> PhonGattClient::hydrate_full_session(uint32_t timeou
     PhonSessionSnapshot snap;
     {
         std::lock_guard lock(state_->mutex);
+        if (!state_->adapter_available) {
+            return Result<PhonSessionSnapshot>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+        }
+        if (!state_->connected || state_->epoch != session_epoch) {
+            return Result<PhonSessionSnapshot>::failure(ErrorCode::NotConnected, "Phon BLE disconnected");
+        }
+        state_->last_error_code = ErrorCode::Ok;
+        state_->last_error_message.clear();
         ++state_->state_revision;
         snap = state_->build_snapshot_locked();
         cb = state_->snapshot_cb;
@@ -2211,6 +2403,9 @@ Result<std::vector<uint8_t>> PhonGattClient::command_with_fallback(
     PhonCachedReadFallback fallback_cb;
     {
         std::lock_guard lock(state_->mutex);
+        if (!state_->adapter_available) {
+            return Result<std::vector<uint8_t>>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+        }
         if (!state_->connected || !transport_) {
             return Result<std::vector<uint8_t>>::failure(ErrorCode::NotConnected, "Phon BLE disconnected");
         }
@@ -2242,7 +2437,8 @@ Result<std::vector<uint8_t>> PhonGattClient::command_with_fallback(
 
     std::unique_lock lock(state_->mutex);
     auto is_ready = [&] {
-        return state_->response || state_->invalid_response || !state_->connected || state_->epoch != epoch;
+        return state_->response || state_->invalid_response || !state_->connected ||
+               !state_->adapter_available || state_->epoch != epoch;
     };
 
     bool got = false;
@@ -2289,6 +2485,9 @@ Result<std::vector<uint8_t>> PhonGattClient::command_with_fallback(
     }
 
     state_->waiting = false;
+    if (!state_->adapter_available) {
+        return Result<std::vector<uint8_t>>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+    }
     if (!state_->connected || state_->epoch != epoch) {
         return Result<std::vector<uint8_t>>::failure(ErrorCode::NotConnected, "Phon BLE disconnected");
     }

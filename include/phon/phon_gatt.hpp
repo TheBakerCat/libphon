@@ -748,6 +748,8 @@ public:
     [[nodiscard]] Result<void> connect(std::string_view device_address);
     void connect_async(std::string_view device_address, bool auto_sync = true);
     void disconnect();
+    void set_adapter_available(bool available);
+    [[nodiscard]] bool adapter_available() const;
     [[nodiscard]] bool is_connected() const;
     [[nodiscard]] PhonConnectionPhase connection_phase() const;
     [[nodiscard]] std::string connected_address() const;

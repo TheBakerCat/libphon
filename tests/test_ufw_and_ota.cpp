@@ -473,4 +473,84 @@ PHON_TEST(rcsp_auth_salt_coalescing_retry_and_timeout_fidelity) {
         // Once OTA finishes, FD3D control commands resume working immediately
         PHON_CHECK(client.refresh_battery().ok());
     }
+
+    // 8. Verify 0xE5(0,0) premature-stop percent/message guard & 0xE6 UPDATE_RESULT_* decoding (0x8E <=8 vs >8 blocks)
+    {
+        auto drive_to_transfer = [&](RcspOtaSession& sess) {
+            sess.set_tx_callback([](std::span<const uint8_t>) { return Result<void>::success(); });
+            PHON_REQUIRE(sess.load_and_verify_ufw(mini_ufw, 85u, 1u).ok());
+            PHON_REQUIRE(sess.begin_handshake(RcspOtaSession::kDefaultClientRandom, true).ok());
+            PHON_REQUIRE(sess.on_timer_tick(80u).ok());
+            const auto enc_a = rcsp::compute_e1test(rcsp::kDefaultJieliAuthSalt, RcspOtaSession::kDefaultClientRandom);
+            std::vector<uint8_t> step2 = {0x01u};
+            step2.insert(step2.end(), enc_a.begin(), enc_a.end());
+            PHON_REQUIRE(sess.on_rx_bytes(step2).ok());
+            PHON_REQUIRE(sess.on_rx_bytes(std::array<uint8_t, 5>{0x02u, 'p', 'a', 's', 's'}).ok());
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_response(rcsp::GetTargetInfo, 0, 0, std::array<uint8_t, 2>{0, 1})).ok());
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_response(rcsp::ReadUpdateFileFlag, 0, 1, std::array<uint8_t, 6>{0,0,0,0,0,0})).ok());
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_response(rcsp::InquireDeviceCanOta, 0, 2, std::array<uint8_t, 1>{0x00})).ok());
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_response(rcsp::EnterUpdateMode, 0, 3, std::array<uint8_t, 1>{0x00})).ok());
+        };
+
+        // Case A: Pre-transfer header mismatch (3 <= 8 0xE5 header reads, < 16384 B) + 0xE6 = 0x8E
+        {
+            RcspOtaSession sess;
+            drive_to_transfer(sess);
+            for (uint8_t seq = 0; seq < 3u; ++seq) {
+                const std::array<uint8_t, 6> p{0, 0, 0, 0, 0x02u, 0x00u}; // off=0, len=512
+                PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_command(rcsp::PullFirmwareBlock, seq, p)).ok());
+            }
+            PHON_CHECK(sess.e5_blocks_served() == 3u);
+            PHON_CHECK(sess.progress().bytes_transferred == 1536u);
+
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_command(rcsp::PullFirmwareBlock, 3u, std::array<uint8_t, 6>{0,0,0,0,0,0})).ok());
+            PHON_CHECK(sess.phase() == OtaPhase::VerifyingOnDevice);
+            PHON_CHECK(sess.progress().percent < 99.0f);
+            PHON_CHECK(sess.progress().message == "Device stopped transfer early after header check; querying 0xE6 result");
+
+            const auto e6 = sess.on_rx_bytes(rcsp::encode_response(rcsp::QueryUpdateResult, 0, 4u, std::array<uint8_t, 1>{0x8Eu}));
+            PHON_CHECK(!e6.ok());
+            PHON_CHECK(e6.error.code == ErrorCode::OtaVerificationFailed);
+            PHON_CHECK(e6.error.device_status == 0x8Eu);
+            PHON_CHECK(sess.progress().last_e6_result == 0x8Eu);
+            PHON_CHECK(sess.progress().message.find("Incompatible stock flash/bank layout (0x8E REMOTE_FILE_NOT_MATCH after 3 header reads; verify stock S40 v1.0.3.0)") != std::string::npos);
+        }
+
+        // Case B: Mid-transfer stall (9 > 8 0xE5 block reads, >= 16384 B) + 0xE6 = 0x8E
+        {
+            RcspOtaSession sess;
+            drive_to_transfer(sess);
+            for (uint8_t seq = 0; seq < 9u; ++seq) {
+                const std::array<uint8_t, 6> p{0, 0, 0, 0, 0x08u, 0x00u}; // off=0, len=2048
+                PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_command(rcsp::PullFirmwareBlock, seq, p)).ok());
+            }
+            PHON_CHECK(sess.e5_blocks_served() == 9u);
+            PHON_CHECK(sess.progress().bytes_transferred == 18432u);
+
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_command(rcsp::PullFirmwareBlock, 9u, std::array<uint8_t, 6>{0,0,0,0,0,0})).ok());
+            PHON_CHECK(sess.progress().percent >= 99.8f);
+
+            const auto e6 = sess.on_rx_bytes(rcsp::encode_response(rcsp::QueryUpdateResult, 0, 4u, std::array<uint8_t, 1>{0x8Eu}));
+            PHON_CHECK(!e6.ok());
+            PHON_CHECK(e6.error.code == ErrorCode::OtaVerificationFailed);
+            PHON_CHECK(sess.progress().message.find("Transfer aborted by headphones (0x8E after 9 blocks, 18432 bytes; RFCOMM read timeout or flash mismatch)") != std::string::npos);
+        }
+
+        // Case C: Other UPDATE_RESULT_* codes decode cleanly (0x81 CRC_ERROR, 0x82 LOW_POWER, 0x8A TWS_DISCONNECT, 0x8F VERIFY_FAIL)
+        for (const auto& [code, label] : std::array<std::pair<uint8_t, const char*>, 4>{
+                 std::pair<uint8_t, const char*>{0x81u, "CRC_ERROR"},
+                 std::pair<uint8_t, const char*>{0x82u, "LOW_POWER"},
+                 std::pair<uint8_t, const char*>{0x8Au, "TWS_DISCONNECT"},
+                 std::pair<uint8_t, const char*>{0x8Fu, "VERIFY_FAIL"},
+             }) {
+            RcspOtaSession sess;
+            drive_to_transfer(sess);
+            PHON_REQUIRE(sess.on_rx_bytes(rcsp::encode_command(rcsp::PullFirmwareBlock, 0u, std::array<uint8_t, 6>{0,0,0,0,0,0})).ok());
+            const auto e6 = sess.on_rx_bytes(rcsp::encode_response(rcsp::QueryUpdateResult, 0, 4u, std::array<uint8_t, 1>{code}));
+            PHON_CHECK(!e6.ok());
+            PHON_CHECK(e6.error.code == ErrorCode::OtaVerificationFailed);
+            PHON_CHECK(sess.progress().last_e6_result == code);
+            PHON_CHECK(sess.progress().message.find(label) != std::string::npos);
+        }
+    }
 }

@@ -189,6 +189,8 @@ public:
 
     [[nodiscard]] const OtaProgress& progress() const noexcept { return progress_; }
     [[nodiscard]] OtaPhase phase() const noexcept { return progress_.phase; }
+    [[nodiscard]] uint32_t e5_blocks_served() const noexcept { return e5_blocks_served_; }
+    [[nodiscard]] uint32_t last_e5_offset() const noexcept { return last_e5_offset_; }
     [[nodiscard]] bool is_terminal() const noexcept {
         return progress_.phase == OtaPhase::Succeeded ||
                progress_.phase == OtaPhase::Failed ||
@@ -217,6 +219,8 @@ private:
     bool auth_step2_passed_ = false;
     uint32_t step_elapsed_ms_ = 0;
     uint8_t retry_count_ = 0;
+    uint32_t e5_blocks_served_ = 0;
+    uint32_t last_e5_offset_ = 0;
     std::vector<uint8_t> last_cmd_frame_;
 
     rcsp::StreamParser parser_;

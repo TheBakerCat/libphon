@@ -164,6 +164,29 @@ const char* describe_e2_error(uint8_t code) noexcept {
     }
 }
 
+// JieLi RCSP UPDATE_RESULT_* status codes returned by 0xE6 QueryUpdateResult
+const char* describe_e6_error(uint8_t code) noexcept {
+    switch (code) {
+        case 0x80u: return "RESOURCE_DOWNLOAD_COMPLETE";
+        case 0x81u: return "CRC_ERROR";
+        case 0x82u: return "LOW_POWER";
+        case 0x83u: return "DATA_ERROR";
+        case 0x84u: return "FLASH_WRITE_ERROR";
+        case 0x85u: return "SAME_FILE";
+        case 0x86u: return "KEY_ERR";
+        case 0x87u: return "HEAD_ERR";
+        case 0x88u: return "NO_SPACE";
+        case 0x89u: return "AUTH_FAIL";
+        case 0x8Au: return "TWS_DISCONNECT";
+        case 0x8Bu: return "NOT_SUPPORT";
+        case 0x8Cu: return "TIMEOUT";
+        case 0x8Du: return "FILE_ERR";
+        case 0x8Eu: return "REMOTE_FILE_NOT_MATCH";
+        case 0x8Fu: return "VERIFY_FAIL";
+        default: return "UNKNOWN_ERROR";
+    }
+}
+
 } // namespace
 
 namespace rcsp {
@@ -366,9 +389,12 @@ Result<UfwVerificationReport> RcspOtaSession::load_and_verify_ufw(
 
     ufw_image_.assign(ufw_bytes.begin(), ufw_bytes.end());
     ufw_report_ = *ver.value;
+    e5_blocks_served_ = 0;
+    last_e5_offset_ = 0;
     progress_.bytes_transferred = 0;
     progress_.total_bytes = static_cast<uint32_t>(ufw_image_.size());
     progress_.percent = 0.0f;
+    progress_.last_e6_result = 0;
     update_progress(OtaPhase::Idle, ufw_report_.summary);
     return ver;
 }
@@ -415,6 +441,11 @@ Result<void> RcspOtaSession::begin_handshake(
     auth_step2_passed_ = false;
     step_elapsed_ms_ = 0;
     retry_count_ = 0;
+    e5_blocks_served_ = 0;
+    last_e5_offset_ = 0;
+    progress_.bytes_transferred = 0;
+    progress_.percent = 0.0f;
+    progress_.last_e6_result = 0;
     last_cmd_frame_.clear();
     std::copy(client_random.begin(), client_random.end(), client_random_.begin());
 
@@ -529,7 +560,14 @@ Result<void> RcspOtaSession::on_timer_tick(uint32_t elapsed_ms) {
     if (progress_.phase == OtaPhase::TransferringBlocks) {
         // BluetoothOTAManager.java:162 RECEIVE_CMD_TIMEOUT = 20000 ms between device E5 block pulls
         if (step_elapsed_ms_ >= 20000u) {
-            update_progress(OtaPhase::Failed, "Connection stalled during firmware transfer");
+            char msg[160]{};
+            std::snprintf(
+                msg,
+                sizeof(msg),
+                "Connection stalled during firmware transfer (blocks=%u, last_off=0x%06X)",
+                static_cast<unsigned>(e5_blocks_served_),
+                static_cast<unsigned>(last_e5_offset_));
+            update_progress(OtaPhase::Failed, msg);
             return Result<void>::failure(ErrorCode::Timeout, "Timed out waiting for device 0xE5 block pull");
         }
         return Result<void>::success();
@@ -665,8 +703,12 @@ Result<void> RcspOtaSession::handle_rcsp_frame(const rcsp::Frame& frame) {
                 if (auto r = send_raw(ack); !r.ok()) {
                     return r;
                 }
-                progress_.percent = 99.9f;
-                update_progress(OtaPhase::VerifyingOnDevice, "All firmware blocks transferred; querying E6 verification result");
+                if (progress_.bytes_transferred >= 16384u) {
+                    progress_.percent = 99.9f;
+                    update_progress(OtaPhase::VerifyingOnDevice, "All firmware blocks transferred; querying E6 verification result");
+                } else {
+                    update_progress(OtaPhase::VerifyingOnDevice, "Device stopped transfer early after header check; querying 0xE6 result");
+                }
                 return send_rcsp_cmd(rcsp::QueryUpdateResult, {});
             }
 
@@ -691,6 +733,8 @@ Result<void> RcspOtaSession::handle_rcsp_frame(const rcsp::Frame& frame) {
                 return r;
             }
 
+            ++e5_blocks_served_;
+            last_e5_offset_ = off;
             progress_.bytes_transferred += len;
             const uint32_t denom = std::max<uint32_t>(1u, progress_.total_bytes);
             progress_.percent = std::min(99.9f, (static_cast<float>(progress_.bytes_transferred) * 100.0f) / static_cast<float>(denom));
@@ -894,6 +938,8 @@ Result<void> RcspOtaSession::handle_rcsp_frame(const rcsp::Frame& frame) {
             progress_.last_e6_result = res;
             if (res == 0x80u && double_backup_supported_) {
                 // BluetoothOTAManager.java:398, 423-430: Dual-Bank stage-1 resource download complete -> re-enter 0xE3!
+                e5_blocks_served_ = 0;
+                last_e5_offset_ = 0;
                 progress_.bytes_transferred = 0;
                 progress_.percent = 0.0f;
                 step_elapsed_ms_ = 0;
@@ -903,8 +949,32 @@ Result<void> RcspOtaSession::handle_rcsp_frame(const rcsp::Frame& frame) {
                 return send_rcsp_cmd(rcsp::EnterUpdateMode, {});
             }
             if (res != 0x00u) {
-                char msg[128]{};
-                std::snprintf(msg, sizeof(msg), "Device E6 verification failed (result=0x%02X)", static_cast<unsigned>(res));
+                char msg[256]{};
+                if (res == 0x8Eu) {
+                    if (e5_blocks_served_ <= 8u) {
+                        std::snprintf(
+                            msg,
+                            sizeof(msg),
+                            "Incompatible stock flash/bank layout (0x8E REMOTE_FILE_NOT_MATCH after %u header reads; verify stock S40 v1.0.3.0)",
+                            static_cast<unsigned>(e5_blocks_served_));
+                    } else {
+                        std::snprintf(
+                            msg,
+                            sizeof(msg),
+                            "Transfer aborted by headphones (0x8E after %u blocks, %u bytes; RFCOMM read timeout or flash mismatch)",
+                            static_cast<unsigned>(e5_blocks_served_),
+                            static_cast<unsigned>(progress_.bytes_transferred));
+                    }
+                } else {
+                    std::snprintf(
+                        msg,
+                        sizeof(msg),
+                        "Device E6 verification failed (0x%02X %s after %u blocks, %u bytes)",
+                        static_cast<unsigned>(res),
+                        describe_e6_error(res),
+                        static_cast<unsigned>(e5_blocks_served_),
+                        static_cast<unsigned>(progress_.bytes_transferred));
+                }
                 update_progress(OtaPhase::Failed, msg);
                 return Result<void>::failure(ErrorCode::OtaVerificationFailed, msg, res);
             }

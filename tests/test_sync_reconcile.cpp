@@ -384,3 +384,297 @@ PHON_TEST(sync_reconcile_unsolicited_telemetry_updates_snapshot) {
     PHON_REQUIRE(phon_gatt_hydrate_full_session(nullptr, 1000, &c_snap, nullptr) != PHON_OK);
     phon_gatt_cancel_ota(nullptr);
 }
+
+// Scenario 6: hydrate_full_session() retries transient Timeout once, aborts on persistent core timeout or
+//             >= 2 consecutive optional timeouts / transport drops (never falls back to Generic)
+PHON_TEST(sync_reconcile_hydration_retry_and_abort_on_timeout_or_drop) {
+    // Part A: 1 transient timeout on core read (0x01 or 0x05) recovers cleanly on retry
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        auto fault = std::make_shared<FaultInjectingTransport>(sim);
+        PhonGattClient client(fault);
+        PHON_REQUIRE(client.connect("sim-hydrate-retry").ok());
+
+        std::atomic<int> cap_writes{0};
+        fault->set_write_interceptor([&](TransportChannel ch, std::span<const uint8_t> frame, ITransport&) -> std::optional<Result<void>> {
+            if (ch == TransportChannel::PhonGatt && frame.size() >= 8u && frame[4] == PHON_OP_GET_CAPABILITIES) {
+                // command_with_fallback does 1 internal write + 1 internal retry when timeout >= 1000, or 1 write when < 1000.
+                // Using timeout_ms = 80u guarantees first get_capabilities() fails with Timeout, and run_required() retries it!
+                if (++cap_writes == 1) {
+                    return Result<void>::success(); // Drop first 0x05 -> Timeout
+                }
+            }
+            return std::nullopt;
+        });
+
+        auto res = client.hydrate_full_session(80u);
+        PHON_REQUIRE(res.ok());
+        PHON_CHECK(cap_writes.load() == 2);
+        auto caps = client.cached_capabilities("sim-hydrate-retry");
+        PHON_REQUIRE(caps.has_value());
+        PHON_CHECK(caps->model_id == static_cast<uint16_t>(ModelId::S40));
+        PHON_CHECK(!caps->synthesized_fallback);
+    }
+
+    // Part B: Persistent core timeout on 0x05 (get_capabilities) MUST abort hydrate_full_session() (never fall back to Generic!)
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        auto fault = std::make_shared<FaultInjectingTransport>(sim);
+        PhonGattClient client(fault);
+        PHON_REQUIRE(client.connect("sim-hydrate-fail-cap").ok());
+
+        fault->set_write_interceptor([&](TransportChannel ch, std::span<const uint8_t> frame, ITransport&) -> std::optional<Result<void>> {
+            if (ch == TransportChannel::PhonGatt && frame.size() >= 8u && frame[4] == PHON_OP_GET_CAPABILITIES) {
+                return Result<void>::success(); // Blackhole all 0x05 requests -> persistent Timeout
+            }
+            return std::nullopt;
+        });
+
+        auto res = client.hydrate_full_session(60u);
+        PHON_CHECK(!res.ok());
+        PHON_CHECK(res.error.code == ErrorCode::Timeout);
+        PHON_CHECK(!client.cached_capabilities("sim-hydrate-fail-cap").has_value());
+    }
+
+    // Part C: >= 2 consecutive optional read timeouts abort immediately without burning through remaining reads
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        auto fault = std::make_shared<FaultInjectingTransport>(sim);
+        PhonGattClient client(fault);
+        PHON_REQUIRE(client.connect("sim-hydrate-opt-stall").ok());
+
+        fault->set_write_interceptor([&](TransportChannel ch, std::span<const uint8_t> frame, ITransport&) -> std::optional<Result<void>> {
+            if (ch == TransportChannel::PhonGatt && frame.size() >= 8u) {
+                const uint8_t op = frame[4];
+                if (op != PHON_OP_GET_DEVICE_STATE && op != PHON_OP_GET_CAPABILITIES) {
+                    return Result<void>::success(); // Blackhole all optional reads
+                }
+            }
+            return std::nullopt;
+        });
+
+        auto res = client.hydrate_full_session(60u);
+        PHON_CHECK(!res.ok());
+        PHON_CHECK(res.error.code == ErrorCode::Timeout);
+        const auto ops = fault->opcodes_seen();
+        // Should have stopped right after 2 optional timeouts (not issued all ~11 optional reads!)
+        PHON_CHECK(ops.size() <= 5u);
+    }
+
+    // Part D: Optional read TransportError aborts hydration immediately
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        auto fault = std::make_shared<FaultInjectingTransport>(sim);
+        PhonGattClient client(fault);
+        PHON_REQUIRE(client.connect("sim-hydrate-tp-err").ok());
+
+        fault->set_write_interceptor([&](TransportChannel ch, std::span<const uint8_t> frame, ITransport&) -> std::optional<Result<void>> {
+            if (ch == TransportChannel::PhonGatt && frame.size() >= 8u && frame[4] == PHON_OP_GET_CUE_CONFIG) {
+                return Result<void>::failure(ErrorCode::TransportError, "ATT write failed");
+            }
+            return std::nullopt;
+        });
+
+        auto res = client.hydrate_full_session(200u);
+        PHON_CHECK(!res.ok());
+        PHON_CHECK(res.error.code == ErrorCode::TransportError);
+    }
+}
+
+// Scenario 7: disconnect(), state_callback(false), and set_adapter_available(false) reset ALL confirmed state
+//             and halt reconnect spinning on both PhonGattClient and OpenHaylouClient (+ C API)
+PHON_TEST(sync_reconcile_disconnect_and_adapter_off_reset_state_and_stop_reconnect) {
+    // Part A: PhonGattClient disconnect() clears all has_confirmed_* and capabilities_cache
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        auto fault = std::make_shared<FaultInjectingTransport>(sim);
+        PhonGattClient client(fault);
+        PHON_REQUIRE(client.connect("sim-reset").ok());
+        auto hyd = client.hydrate_full_session(3000u);
+        PHON_REQUIRE(hyd.ok());
+        PHON_REQUIRE(hyd.value->has_device_state);
+        PHON_REQUIRE(hyd.value->has_cue_config);
+        PHON_REQUIRE(hyd.value->has_peq_studio_state);
+        PHON_REQUIRE(hyd.value->has_build_info);
+        PHON_REQUIRE(client.cached_capabilities("sim-reset").has_value());
+
+        client.disconnect();
+        const auto after_disc = client.snapshot();
+        PHON_CHECK(after_disc.connection == PhonConnectionPhase::Disconnected);
+        PHON_CHECK(!after_disc.has_device_state);
+        PHON_CHECK(!after_disc.has_smart_anc_config);
+        PHON_CHECK(!after_disc.has_smart_anc_telemetry);
+        PHON_CHECK(!after_disc.has_cue_config);
+        PHON_CHECK(!after_disc.has_peq_studio_state);
+        PHON_CHECK(!after_disc.has_psychoacoustics);
+        PHON_CHECK(!after_disc.has_convolver_status);
+        PHON_CHECK(!after_disc.has_peripheral_config);
+        PHON_CHECK(!after_disc.has_multipoint_state);
+        PHON_CHECK(!after_disc.has_pairing_proto_config);
+        PHON_CHECK(!after_disc.has_find_my_state);
+        PHON_CHECK(!after_disc.has_device_name);
+        PHON_CHECK(!after_disc.has_build_info);
+        PHON_CHECK(!client.cached_capabilities("sim-reset").has_value());
+    }
+
+    // Part B: PhonGattClient state_callback(false) clears confirmed cache, and set_adapter_available(false) stops reconnect spinning
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        std::atomic<int> connect_attempts{0};
+        std::atomic<bool> block_connect{false};
+        std::shared_ptr<CallbackTransport> bridge;
+        CallbackTransport::Hooks hooks{};
+        hooks.name = "AdapterAwarePhonBridge";
+        hooks.connect_fn = [&](TransportChannel ch, std::string_view addr, std::string_view uuid) -> Result<void> {
+            ++connect_attempts;
+            if (block_connect.load()) {
+                return Result<void>::failure(ErrorCode::TransportError, "Link unreachable");
+            }
+            return sim->connect(ch, addr, uuid);
+        };
+        hooks.disconnect_fn = [&](TransportChannel ch) { sim->disconnect(ch); };
+        hooks.is_connected_fn = [&](TransportChannel ch) { return sim->is_connected(ch); };
+        hooks.write_fn = [&](TransportChannel ch, std::span<const uint8_t> data) {
+            return sim->write(ch, data);
+        };
+        bridge = std::make_shared<CallbackTransport>(std::move(hooks));
+        sim->set_rx_callback([&](TransportChannel ch, std::span<const uint8_t> bytes) {
+            bridge->deliver_rx(ch, bytes);
+        });
+        sim->set_state_callback([&](TransportChannel ch, bool connected, std::string_view reason) {
+            bridge->deliver_state(ch, connected, reason);
+        });
+
+        PhonGattClient client(bridge);
+        PHON_REQUIRE(client.connect("sim-bt-off").ok());
+        PHON_REQUIRE(client.hydrate_full_session(3000u).ok());
+        PHON_REQUIRE(client.snapshot().has_device_state);
+
+        PhonReconnectPolicy policy{};
+        policy.enabled = true;
+        policy.initial_delay_ms = 20u;
+        policy.max_delay_ms = 40u;
+        policy.max_attempts = 0u; // Unlimited while BT is on
+        client.set_reconnect_policy(policy);
+
+        block_connect.store(true);
+        sim->disconnect(TransportChannel::PhonGatt);
+        bridge->deliver_state(TransportChannel::PhonGatt, false, "Link lost");
+
+        // state_callback(false) immediately clears confirmed state even while entering Reconnecting!
+        const auto reconnecting_snap = client.snapshot();
+        PHON_CHECK(reconnecting_snap.connection == PhonConnectionPhase::Reconnecting);
+        PHON_CHECK(!reconnecting_snap.has_device_state);
+        PHON_CHECK(!reconnecting_snap.has_build_info);
+        PHON_CHECK(!client.cached_capabilities("sim-bt-off").has_value());
+
+        // Turn Bluetooth adapter OFF -> must immediately halt reconnect spinning & transition to Disconnected
+        client.set_adapter_available(false);
+        PHON_CHECK(!client.adapter_available());
+        const auto bt_off_snap = client.snapshot();
+        PHON_CHECK(bt_off_snap.connection == PhonConnectionPhase::Disconnected);
+        PHON_CHECK(bt_off_snap.last_error_code == ErrorCode::NotConnected);
+        PHON_CHECK(bt_off_snap.last_error_message == "Bluetooth adapter is off");
+
+        const int attempts_at_bt_off = connect_attempts.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        PHON_CHECK(connect_attempts.load() == attempts_at_bt_off);
+
+        // Connects and trigger_reconnect are rejected/ignored while adapter is off
+        auto rejected_conn = client.connect("sim-bt-off");
+        PHON_CHECK(!rejected_conn.ok());
+        PHON_CHECK(rejected_conn.error.code == ErrorCode::NotConnected);
+        client.trigger_reconnect();
+        PHON_CHECK(client.connection_phase() == PhonConnectionPhase::Disconnected);
+
+        // Turn adapter back ON -> stays Disconnected until caller explicitly reconnects
+        block_connect.store(false);
+        client.set_adapter_available(true);
+        PHON_CHECK(client.adapter_available());
+        PHON_CHECK(client.connection_phase() == PhonConnectionPhase::Disconnected);
+        PHON_REQUIRE(client.connect("sim-bt-off").ok());
+        PHON_REQUIRE(client.hydrate_full_session(3000u).ok());
+        PHON_CHECK(client.snapshot().has_device_state);
+    }
+
+    // Part C: OpenHaylouClient + C API set_adapter_available(false) stops reconnect and resets state
+    {
+        auto sim = std::make_shared<SimulatedS40Transport>(ModelId::S40);
+        std::atomic<int> connect_attempts{0};
+        std::atomic<bool> block_connect{false};
+        std::shared_ptr<CallbackTransport> bridge;
+        CallbackTransport::Hooks hooks{};
+        hooks.name = "AdapterAwareClassicBridge";
+        hooks.connect_fn = [&](TransportChannel ch, std::string_view addr, std::string_view uuid) -> Result<void> {
+            ++connect_attempts;
+            if (block_connect.load()) {
+                return Result<void>::failure(ErrorCode::TransportError, "Link unreachable");
+            }
+            return sim->connect(ch, addr, uuid);
+        };
+        hooks.disconnect_fn = [&](TransportChannel ch) { sim->disconnect(ch); };
+        hooks.is_connected_fn = [&](TransportChannel ch) { return sim->is_connected(ch); };
+        hooks.write_fn = [&](TransportChannel ch, std::span<const uint8_t> data) {
+            return sim->write(ch, data);
+        };
+        bridge = std::make_shared<CallbackTransport>(std::move(hooks));
+        sim->set_rx_callback([&](TransportChannel ch, std::span<const uint8_t> bytes) {
+            bridge->deliver_rx(ch, bytes);
+        });
+        sim->set_state_callback([&](TransportChannel ch, bool connected, std::string_view reason) {
+            bridge->deliver_state(ch, connected, reason);
+        });
+
+        OpenHaylouClient client(bridge);
+        PHON_REQUIRE(client.connect(kRedactedMacPlaceholder, ModelId::S40, true).ok());
+        PHON_CHECK(client.state().battery.single_percent.has_value());
+
+        ReconnectPolicy rp{};
+        rp.enabled = true;
+        rp.initial_delay_ms = 20u;
+        rp.max_delay_ms = 40u;
+        rp.max_attempts = 0u;
+        client.set_reconnect_policy(rp);
+
+        block_connect.store(true);
+        sim->disconnect(TransportChannel::OpenHaylouControlRfcomm);
+        bridge->deliver_state(TransportChannel::OpenHaylouControlRfcomm, false, "RFCOMM lost");
+        PHON_CHECK(client.state().connection == ConnectionState::Reconnecting);
+
+        client.set_adapter_available(false);
+        PHON_CHECK(!client.adapter_available());
+        PHON_CHECK(client.state().connection == ConnectionState::Disconnected);
+        PHON_CHECK(!client.state().battery.single_percent.has_value());
+
+        const int attempts_at_off = connect_attempts.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        PHON_CHECK(connect_attempts.load() == attempts_at_off);
+        PHON_CHECK(!client.connect(kRedactedMacPlaceholder, ModelId::S40, false).ok());
+
+        client.set_adapter_available(true);
+        block_connect.store(false);
+        PHON_REQUIRE(client.connect(kRedactedMacPlaceholder, ModelId::S40, true).ok());
+        PHON_CHECK(client.is_connected());
+
+        // C API bindings check
+        phon_transport_t* c_sim = phon_transport_create_simulated_s40();
+        phon_gatt_client_t* c_gatt = phon_gatt_client_create(c_sim);
+        PHON_CHECK(phon_gatt_client_is_adapter_available(c_gatt));
+        phon_gatt_client_set_adapter_available(c_gatt, false);
+        PHON_CHECK(!phon_gatt_client_is_adapter_available(c_gatt));
+        PHON_CHECK(phon_gatt_connect(c_gatt, "C-BT-OFF") == PHON_ERR_NOT_CONNECTED);
+        phon_gatt_client_set_adapter_available(c_gatt, true);
+        PHON_CHECK(phon_gatt_client_is_adapter_available(c_gatt));
+        phon_gatt_client_destroy(c_gatt);
+
+        phon_openhaylou_client_t* c_oh = phon_openhaylou_client_create(c_sim);
+        PHON_CHECK(phon_openhaylou_client_is_adapter_available(c_oh));
+        phon_openhaylou_client_set_adapter_available(c_oh, false);
+        PHON_CHECK(!phon_openhaylou_client_is_adapter_available(c_oh));
+        PHON_CHECK(phon_openhaylou_client_connect(c_oh, PHON_REDACTED_MAC, PHON_MODEL_S40, false) == PHON_ERR_NOT_CONNECTED);
+        phon_openhaylou_client_set_adapter_available(c_oh, true);
+        PHON_CHECK(phon_openhaylou_client_is_adapter_available(c_oh));
+        phon_openhaylou_client_destroy(c_oh);
+        phon_transport_destroy(c_sim);
+    }
+}

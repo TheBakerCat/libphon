@@ -1493,6 +1493,16 @@ void phon_openhaylou_client_disconnect(phon_openhaylou_client_t* client) {
     }
 }
 
+void phon_openhaylou_client_set_adapter_available(phon_openhaylou_client_t* client, bool available) {
+    if (client) {
+        client->impl.set_adapter_available(available);
+    }
+}
+
+bool phon_openhaylou_client_is_adapter_available(const phon_openhaylou_client_t* client) {
+    return client && client->impl.adapter_available();
+}
+
 bool phon_openhaylou_client_is_connected(const phon_openhaylou_client_t* client) {
     return client && client->impl.is_connected();
 }
@@ -2022,6 +2032,15 @@ void phon_reconnect_policy_defaults(phon_reconnect_policy_t* out) {
 void phon_gatt_connect_async(phon_gatt_client_t* client, const char* address, bool auto_sync) {
     if (!client || !address) { return; }
     client->impl.connect_async(address, auto_sync);
+}
+
+void phon_gatt_client_set_adapter_available(phon_gatt_client_t* client, bool available) {
+    if (!client) { return; }
+    client->impl.set_adapter_available(available);
+}
+
+bool phon_gatt_client_is_adapter_available(const phon_gatt_client_t* client) {
+    return client && client->impl.adapter_available();
 }
 
 uint8_t phon_gatt_connection_phase(const phon_gatt_client_t* client) {

@@ -63,6 +63,8 @@ public:
     [[nodiscard]] Result<void> connect_simulated_pid(uint16_t pid, bool auto_sync = true);
 
     void disconnect();
+    void set_adapter_available(bool available);
+    [[nodiscard]] bool adapter_available() const;
     [[nodiscard]] bool is_connected() const;
 
     [[nodiscard]] DeviceState state() const;

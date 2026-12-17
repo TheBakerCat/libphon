@@ -52,6 +52,7 @@ struct OpenHaylouClient::Impl {
     ReconnectPolicy reconnect_policy{};
     ModelId last_model_hint = ModelId::S40;
     bool user_disconnected = false;
+    bool adapter_available = true;
     bool shutdown = false;
     bool reconnect_needed = false;
     bool reconnect_immediate = false;
@@ -90,10 +91,14 @@ struct OpenHaylouClient::Impl {
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 bg_cv.wait(lock, [this]() {
-                    return shutdown || pending_async_connect || reconnect_needed;
+                    return shutdown || (adapter_available && (pending_async_connect || reconnect_needed));
                 });
                 if (shutdown) {
                     return;
+                }
+                if (!adapter_available) {
+                    reconnect_needed = false;
+                    continue;
                 }
                 if (pending_async_connect) {
                     do_connect = true;
@@ -112,13 +117,14 @@ struct OpenHaylouClient::Impl {
                     reconnect_immediate = false;
                     if (!immediate && backoff_ms > 0u) {
                         bg_cv.wait_for(lock, std::chrono::milliseconds(backoff_ms), [this]() {
-                            return shutdown || !reconnect_needed || reconnect_immediate || pending_async_connect;
+                            return shutdown || !adapter_available || !reconnect_needed ||
+                                   reconnect_immediate || pending_async_connect;
                         });
                     }
                     if (shutdown) {
                         return;
                     }
-                    if (!reconnect_needed || pending_async_connect) {
+                    if (!adapter_available || !reconnect_needed || pending_async_connect) {
                         continue;
                     }
                     if (reconnect_policy.max_attempts > 0u &&
@@ -163,7 +169,7 @@ struct OpenHaylouClient::Impl {
                     bool emit = false;
                     {
                         std::lock_guard<std::mutex> lock(mutex);
-                        if (!shutdown && !user_disconnected && reconnect_policy.enabled) {
+                        if (adapter_available && !shutdown && !user_disconnected && reconnect_policy.enabled) {
                             if (reconnect_policy.max_attempts > 0u &&
                                 state.reconnect_attempt >= reconnect_policy.max_attempts) {
                                 reconnect_needed = false;
@@ -176,6 +182,9 @@ struct OpenHaylouClient::Impl {
                             snap = state;
                             cb = state_cb;
                             emit = static_cast<bool>(cb);
+                        } else if (!adapter_available) {
+                            reconnect_needed = false;
+                            state.connection = ConnectionState::Disconnected;
                         }
                     }
                     if (emit && cb) { cb(snap); }
@@ -215,7 +224,7 @@ struct OpenHaylouClient::Impl {
                     seq_counter.reset();
                     control_framer.reset();
                     const bool should_reconnect =
-                        !shutdown && !user_disconnected && reconnect_policy.enabled && !current_address.empty();
+                        adapter_available && !shutdown && !user_disconnected && reconnect_policy.enabled && !current_address.empty();
                     if (should_reconnect) {
                         state.connection = ConnectionState::Reconnecting;
                         state.reconnect_attempt = 0;
@@ -380,7 +389,8 @@ struct OpenHaylouClient::Impl {
                     "Control channel quiesced during active firmware update");
             }
             if (!req_cv.wait_until(lock, deadline, [this]() {
-                    return !request_in_flight || ota_in_flight || state.connection != ConnectionState::Connected;
+                    return !request_in_flight || ota_in_flight || !adapter_available ||
+                           state.connection != ConnectionState::Connected;
                 })) {
                 return Result<OpenHaylouFrame>::failure(ErrorCode::Timeout, "Timed out waiting for previous command");
             }
@@ -388,6 +398,9 @@ struct OpenHaylouClient::Impl {
                 return Result<OpenHaylouFrame>::failure(
                     ErrorCode::OtaPreconditionFailed,
                     "Control channel quiesced during active firmware update");
+            }
+            if (!adapter_available) {
+                return Result<OpenHaylouFrame>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
             }
             if (!transport || state.connection != ConnectionState::Connected) {
                 return Result<OpenHaylouFrame>::failure(ErrorCode::NotConnected, "Control transport not connected");
@@ -446,13 +459,14 @@ struct OpenHaylouClient::Impl {
                 [this, my_epoch]() {
                     return matched_response.has_value() ||
                            session_epoch != my_epoch ||
+                           !adapter_available ||
                            !transport ||
                            state.connection != ConnectionState::Connected;
                 });
 
             waiting_opcode.reset();
             waiting_sequence.reset();
-            if (got && matched_response.has_value() && session_epoch == my_epoch) {
+            if (got && matched_response.has_value() && session_epoch == my_epoch && adapter_available) {
                 OpenHaylouFrame resp = std::move(*matched_response);
                 matched_response.reset();
                 if (resp.status != 0) {
@@ -463,6 +477,9 @@ struct OpenHaylouClient::Impl {
                 } else {
                     final_res = Result<OpenHaylouFrame>::success(std::move(resp));
                 }
+            } else if (!adapter_available) {
+                matched_response.reset();
+                final_res = Result<OpenHaylouFrame>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
             } else if (session_epoch != my_epoch || state.connection != ConnectionState::Connected) {
                 matched_response.reset();
                 final_res = Result<OpenHaylouFrame>::failure(ErrorCode::NotConnected, "Disconnected while awaiting response");
@@ -497,6 +514,7 @@ struct OpenHaylouClient::Impl {
             std::chrono::milliseconds(delay_ms),
             [this, expected_epoch]() {
                 return session_epoch != expected_epoch ||
+                       !adapter_available ||
                        !transport ||
                        state.connection != ConnectionState::Connected;
             });
@@ -602,7 +620,7 @@ bool OpenHaylouClient::optimistic_updates_enabled() const {
 void OpenHaylouClient::trigger_reconnect() {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->shutdown || impl_->state.connection == ConnectionState::Connected ||
+        if (impl_->shutdown || !impl_->adapter_available || impl_->state.connection == ConnectionState::Connected ||
             impl_->current_address.empty()) {
             return;
         }
@@ -623,7 +641,7 @@ void OpenHaylouClient::connect_async(
     bool auto_sync) {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->shutdown) {
+        if (impl_->shutdown || !impl_->adapter_available) {
             return;
         }
         impl_->user_disconnected = false;
@@ -652,8 +670,12 @@ Result<void> OpenHaylouClient::connect(
         ? std::string(kRedactedMacPlaceholder)
         : std::string(device_address);
 
+    uint64_t connect_epoch = 0;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->adapter_available) {
+            return Result<void>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+        }
         if (!impl_->transport) {
             impl_->transport = create_platform_rfcomm_transport();
             created_new_tp = true;
@@ -671,7 +693,7 @@ Result<void> OpenHaylouClient::connect(
             impl_->profile.project_name = "PHON";
         }
         prof = impl_->profile;
-        ++impl_->session_epoch;
+        connect_epoch = ++impl_->session_epoch;
         impl_->run_info_supported = true;
         impl_->user_disconnected = false;
         impl_->last_model_hint = model_hint;
@@ -697,7 +719,9 @@ Result<void> OpenHaylouClient::connect(
     if (!r.ok()) {
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
-            impl_->state.connection = ConnectionState::FailedOrClosed;
+            if (impl_->session_epoch == connect_epoch) {
+                impl_->state.connection = ConnectionState::FailedOrClosed;
+            }
         }
         impl_->cv.notify_all();
         impl_->req_cv.notify_all();
@@ -705,9 +729,18 @@ Result<void> OpenHaylouClient::connect(
         return r;
     }
 
+    bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->state.connection = ConnectionState::Connected;
+        cancelled = impl_->session_epoch != connect_epoch || impl_->shutdown ||
+                    impl_->user_disconnected || !impl_->adapter_available;
+        if (!cancelled) {
+            impl_->state.connection = ConnectionState::Connected;
+        }
+    }
+    if (cancelled) {
+        tp->disconnect(TransportChannel::OpenHaylouControlRfcomm);
+        return Result<void>::failure(ErrorCode::NotConnected, "Connection closed during setup");
     }
     impl_->publish_state_change();
 
@@ -779,6 +812,52 @@ void OpenHaylouClient::disconnect() {
     impl_->publish_state_change();
 }
 
+void OpenHaylouClient::set_adapter_available(bool available) {
+    if (available) {
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            impl_->adapter_available = true;
+        }
+        impl_->bg_cv.notify_all();
+        return;
+    }
+
+    std::shared_ptr<ITransport> tp;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->adapter_available = false;
+        impl_->reconnect_needed = false;
+        impl_->reconnect_immediate = false;
+        impl_->pending_async_connect = false;
+        ++impl_->session_epoch;
+        impl_->rcsp_channel_closed = true;
+        impl_->rcsp_rx_queue.clear();
+        impl_->seq_counter.reset();
+        impl_->control_framer.reset();
+        impl_->waiting_opcode.reset();
+        impl_->waiting_sequence.reset();
+        impl_->matched_response.reset();
+        const uint64_t rev = impl_->state.state_revision;
+        impl_->state = DeviceState{};
+        impl_->state.connection = ConnectionState::Disconnected;
+        impl_->state.state_revision = rev;
+        tp = impl_->transport;
+    }
+    impl_->cv.notify_all();
+    impl_->req_cv.notify_all();
+    impl_->bg_cv.notify_all();
+    if (tp) {
+        tp->disconnect(TransportChannel::OpenHaylouControlRfcomm);
+        tp->disconnect(TransportChannel::JieliRcspSpp);
+    }
+    impl_->publish_state_change();
+}
+
+bool OpenHaylouClient::adapter_available() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->adapter_available;
+}
+
 bool OpenHaylouClient::is_connected() const {
     std::shared_ptr<ITransport> tp;
     ConnectionState cs;
@@ -812,6 +891,9 @@ Result<DeviceState> OpenHaylouClient::sync_full_state() {
     DeviceProfile prof{};
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->adapter_available) {
+            return Result<DeviceState>::failure(ErrorCode::NotConnected, "Bluetooth adapter is off");
+        }
         if (!impl_->transport || impl_->state.connection != ConnectionState::Connected) {
             return Result<DeviceState>::failure(ErrorCode::NotConnected, "Control transport not connected");
         }
@@ -920,7 +1002,7 @@ Result<DeviceState> OpenHaylouClient::sync_full_state() {
             1200u);
         if (r.ok()) {
             consecutive_timeouts = 0;
-        } else if (r.error.code == ErrorCode::NotConnected) {
+        } else if (r.error.code == ErrorCode::NotConnected || r.error.code == ErrorCode::TransportError) {
             return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
         } else if (r.error.code == ErrorCode::Timeout) {
             if (++consecutive_timeouts >= 2u) {
@@ -938,28 +1020,28 @@ Result<DeviceState> OpenHaylouClient::sync_full_state() {
     if (consecutive_timeouts < 2u && caps.supports_anc_depth) {
         const uint8_t s = impl_->next_seq();
         auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_read_anc_depth(s), 1200u);
-        if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
+        if (!r.ok() && (r.error.code == ErrorCode::NotConnected || r.error.code == ErrorCode::TransportError)) {
             return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
         }
     }
     if (consecutive_timeouts < 2u && caps.supports_eq_presets) {
         const uint8_t s = impl_->next_seq();
         auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_read_eq_preset(s), 1200u);
-        if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
+        if (!r.ok() && (r.error.code == ErrorCode::NotConnected || r.error.code == ErrorCode::TransportError)) {
             return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
         }
     }
     if (consecutive_timeouts < 2u && caps.supports_touch_gestures) {
         const uint8_t s = impl_->next_seq();
         auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_get_touch_gestures(s), 1200u);
-        if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
+        if (!r.ok() && (r.error.code == ErrorCode::NotConnected || r.error.code == ErrorCode::TransportError)) {
             return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
         }
     }
     if (consecutive_timeouts < 2u && caps.supports_touch_sleep_mode) {
         const uint8_t s = impl_->next_seq();
         auto r = impl_->transact_raw_frame(wire::ReadDeviceConfig, commands::build_get_touch_sleep_mode(s), 1200u);
-        if (!r.ok() && r.error.code == ErrorCode::NotConnected) {
+        if (!r.ok() && (r.error.code == ErrorCode::NotConnected || r.error.code == ErrorCode::TransportError)) {
             return Result<DeviceState>::failure(r.error.code, r.error.message, r.error.device_status);
         }
     }
